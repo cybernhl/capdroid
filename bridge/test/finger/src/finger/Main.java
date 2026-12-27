@@ -176,7 +176,8 @@ public class Main extends Activity {
         Signature sign = Signature.getInstance("SHA256withECDSA");
         sign.initSign((PrivateKey) pair.getPrivate());
         try {
-            sign.update(new byte[3]);
+            sign.update(new byte[3]);   // Android may keep these few until the end
+            sign.sign();
             say("sign works without the user");
         } catch (Exception e) {
             say("sign before: " + cause(e));

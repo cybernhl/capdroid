@@ -33,7 +33,13 @@ public final class Bridge {
             boolean first = zone == null;
             zone = file.substring(at + 10);
             Hidden.run(Hidden.type("android.os.SystemProperties"), "set", "persist.sys.timezone", zone);
-            if (first) Hidden.run(Hidden.type("dalvik.system.RuntimeHooks"), "setTimeZoneIdSupplier", (java.util.function.Supplier<String>) () -> zone); // takes only one
+            if (first) {
+                try {
+                    Hidden.run(Hidden.type("dalvik.system.RuntimeHooks"), "setTimeZoneIdSupplier", (java.util.function.Supplier<String>) () -> zone);
+                } catch (UnsupportedOperationException e) {
+                    // It takes only one: our own engine has given it Android's, which reads the property
+                }
+            }
             java.util.TimeZone.setDefault(null);    // in case that something has asked already
         } catch (Exception | LinkageError e) {
             log("the time zone is not the Mac's", e);
@@ -102,6 +108,14 @@ public final class Bridge {
         }
         Life.install(folder, tray);
         Video.start();
+        if (tray != null) {     // the app may look for its notifications, alarms and jobs at once
+            Notes.watch(folder, tray);
+            try {
+                Later.watch(new java.io.File(folder), tray);
+            } catch (LinkageError | RuntimeException e) { // a new version of apksim, perhaps: go on without
+                log("alarms and jobs end with the app", e);
+            }
+        }
         Sockets.ready(); // up to here the app has waited; it can do without the rest for a moment
         if (tray != null || !alone) {
             try {
@@ -161,14 +175,6 @@ public final class Bridge {
         }
         Camera.withoutNdk(folder); // apksim's own library for that crashes apps
         if (tray != null || !alone) Screen.watch(folder, tray != null ? tray : instance);
-        if (tray != null) {
-            Notes.watch(folder, tray);
-            try {
-                Later.watch(new java.io.File(folder), tray);
-            } catch (LinkageError | RuntimeException e) { // a new version of apksim, perhaps: go on without
-                log("alarms and jobs end with the app", e);
-            }
-        }
         if (alone) return;
         String self;
         while ((self = Hidden.self()) == null) Thread.sleep(1);

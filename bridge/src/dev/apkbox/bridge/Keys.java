@@ -106,7 +106,7 @@ final class Keys {
         void take(Key key) throws InvalidKeyException {
             each = false;
             forget();
-            if (!(key instanceof PrivateKey || key instanceof SecretKey) || !key.getClass().getName().startsWith("com.droidsim.")) return;
+            if (!(key instanceof PrivateKey || key instanceof SecretKey) || !Hidden.of(key, "com.droidsim.")) return;
             Object wish = Hidden.run(key, "meta");
             if (wish == null || !(Boolean) wish("userAuthRequired", wish)) return;
             int seconds = (Integer) wish("userAuthDurationSeconds", wish), by = (Integer) wish("userAuthType", wish); // 1 the screen lock, 2 a strong sensor; 0 is what 2 is

@@ -22,7 +22,7 @@ app one --fresh &
 until_seen "LATERTEST: ready" "$B/one.log" 200; until_seen "job 3 in run 1" "$B/one.log" 50; sleep 2.5
 [ -f "$B/bus/$ID.wake" ] || { android apksim -- ctl $ID quit; grep -E -A12 "W apkbox-bridge|FATAL" "$B/one.log" | cut -c30-250 | head -40; exit 1; }
 cat "$B/bus/$ID.wake"; echo
-pkill -9 -f "run/$ID/launcher.conf"; wait 2>/dev/null
+pkill -9 -f "run/$ID(/launcher.conf| )"; wait 2>/dev/null
 key "Note 3" > "$B/bus/$ID.gone"
 app two --no-activity &
 until_seen "received.*exact" "$B/two.log" 250; until_seen "job 2" "$B/two.log" 50; sleep 1

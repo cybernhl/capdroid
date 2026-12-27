@@ -53,6 +53,10 @@ def up():
 
 def open_phone():
     global phone
+    choices = HOME / ".apkbox/config.json"
+    if not choices.exists():    # nothing here needs what a phone would download first
+        choices.parent.mkdir(parents=True, exist_ok=True)
+        choices.write_text('{"microg": false, "browser": false, "gallery": false}')
     log = open(B / "phone.log", "a")
     (HOME / ".apkbox/home/launcher.log").unlink(missing_ok=True)
     # Python ignores Ctrl+C in what a shell starts in the background, so set it anew.

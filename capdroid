@@ -61,6 +61,9 @@ class Error(Exception):
 # --- talking to apksim -------------------------------------------------------
 
 def command(args):
+    native = os.environ.get("CAPDROID_ENGINE")
+    if native:
+        return [native, *map(str, args)]
     # Apps started from Finder get a bare PATH, so also look where the CLI is usually installed.
     places = os.pathsep.join([os.environ.get("PATH", ""), str(Path.home() / ".local/bin"),
                               "/opt/homebrew/bin", "/usr/local/bin"])
@@ -71,8 +74,14 @@ def command(args):
     return [cli, "apksim", "--", *map(str, args)]
 
 
-def environment():
-    return {**os.environ, "ANDROID_CLI_APKSIM": "1"}
+def environment(base=None):
+    """Environment for the selected engine; never enable apksim in native mode."""
+    env = dict(os.environ if base is None else base)
+    if os.environ.get("CAPDROID_ENGINE"):
+        env.pop("ANDROID_CLI_APKSIM", None)
+    else:
+        env["ANDROID_CLI_APKSIM"] = "1"
+    return env
 
 
 def phone_environment(number):
@@ -168,7 +177,10 @@ class Run:
         threading.Thread(target=self.follow, daemon=True).start()
 
     def apksim(self):
-        """The process that android started, once it is apksim."""
+        """The process that android started, once it is apksim. CapDroid's own engine is the process itself."""
+        if os.environ.get("CAPDROID_ENGINE"):
+            self.child = self.pid
+            return None
         pids, path = (ctypes.c_int * 16)(), ctypes.create_string_buffer(4096)
         for pid in pids[:max(0, self.LIB.proc_listchildpids(self.helper.pid, pids, ctypes.sizeof(pids)))]:
             if self.LIB.proc_pidpath(pid, path, len(path)) > 0 and b"/apksim/" in path.value:
@@ -230,7 +242,10 @@ def kernel(name):
 def launch(args, log_path, settings=None):
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "wb") as log:
-        return Run(args, env={**environment(), **(settings or {})}, stdout=log, stderr=subprocess.STDOUT)
+        env = {**environment(), **(settings or {})}
+        if os.environ.get("CAPDROID_ENGINE"):
+            env = environment(env)
+        return Run(args, env=env, stdout=log, stderr=subprocess.STDOUT)
 
 
 def wait_until_drawn(process, instance, seconds, held=None):
@@ -273,7 +288,7 @@ def failure_reason(log_path):
     if crash := crash_reason(lines):
         return crash
     for line in reversed(lines):
-        if line.startswith("droidsim run: "):
+        if line.startswith(("droidsim run: ", "capdroid-engine: ")):
             return line.split(": ", 1)[1]
         if line.startswith("droidsim: ") and not PROFILE_LINE.match(line) or "INSTALL_" in line:
             return line.replace("droidsim: ", "", 1)
@@ -284,7 +299,7 @@ def failure_reason(log_path):
 PROFILE_LINE = re.compile(r"droidsim: \S+: profile ")      # the first line of each log. It only tells the screen's size
 LOG_HEAD = re.compile(r"\d\d-\d\d [\d:.]+ +\d+ +\d+ ([A-Z]) ")
 
-FRAME = re.compile(r"\s+#\d+ 0x\w+ (?:\((?P<name>\S+) in (?P<file>.+)\)$|(?P<file2>.+)\+0x\w+ (?P<name2>\S+))")    # Android's form, and apksim's
+FRAME = re.compile(r"\s+#\d+ (?:pc \w+ (?P<file3>\S+?)\+\w+ (?P<name3>.+)|0x\w+ (?:\((?P<name>\S+) in (?P<file>.+)\)$|(?P<file2>.+)\+0x\w+ (?P<name2>\S+)))")    # the two forms of Android's, and apksim's
 
 
 def plain(name):
@@ -293,8 +308,10 @@ def plain(name):
         demangle = ctypes.CDLL("/usr/lib/libc++abi.dylib").__cxa_demangle
         demangle.restype, demangle.argtypes = ctypes.c_void_p, [ctypes.c_char_p] + [ctypes.c_void_p] * 3
         if found := demangle(name.encode(), None, None, None):
-            return ctypes.string_at(found).decode(errors="replace").split("(")[0]
-    return name
+            name = ctypes.string_at(found).decode(errors="replace")
+    while (short := re.sub(r"<[^<>]*>", "", name)) != name:    # what it is a template of
+        name = short
+    return re.sub(r"[(+].*", "", name).split(" ")[-1]
 
 
 def without_home(text):
@@ -315,10 +332,11 @@ def crash_reason(lines):
     for i, line in enumerate(lines):
         if match := re.match(r"Fatal signal \d+ \((\w+)\)", line):
             frames = [FRAME.match(x) for x in lines[i + 1:i + 60]]
-            frames = [(f["name"] or f["name2"], f["file"] or f["file2"]) for f in frames if f]
+            frames = [(f["name"] or f["name2"] or f["name3"], f["file"] or f["file2"] or f["file3"]) for f in frames if f]
             at = next((n + 1 for n, (name, _) in enumerate(frames) if name == "_sigtramp"), 0)  # before it: those that wrote the log
             own = next((f for f in frames[at:] if not f[1].startswith(("/usr/lib/", "/System/")) and not f[1].endswith("/libc++.dylib")), None)
-            return match.group(1) + (f" in {plain(own[0])} ({own[1].rsplit('/', 1)[-1]})" if own else "")
+            java = not own and any(re.match(r"\s+#\d+ pc \w+$", x) for x in lines[i + 1:i + 60])    # compiled Java code has no file
+            return match.group(1) + (f" in {plain(own[0])} ({own[1].rsplit('/', 1)[-1]})" if own else " in Java code" if java else "")
     return None
 
 
@@ -1006,8 +1024,8 @@ def cmd_memory(o):
         if int(pid) == window:
             rows.append(("Window", used(int(pid))))
             phone = parent
-        elif mine in text and "apksim_engine" in text:
-            instance = text.split(mine, 1)[1].split("/")[0]
+        elif mine in text and ("apksim_engine" in text or "dalvikvm" in text):
+            instance = re.split("[/ ]", text.split(mine, 1)[1], maxsplit=1)[0]
             rows.append((names.get(instance, instance), used(int(pid))))
         elif group == adb or group == reader and "logcat" in text:
             rows.append(("Helpers", used(int(pid))))
@@ -2103,9 +2121,15 @@ class Home:
                 code = process.poll()
                 if code is None:
                     continue
-                del self.children[key]
-                self.ended[key] = time.time()
-                self.forget_files(key.split("/")[0])
+                if not self.waking.acquire(blocking=False):
+                    continue    # some app is being started or ended: next time
+                try:
+                    del self.children[key]
+                    self.ended[key] = time.time()
+                    if not self.is_running(key, self.quiet):    # else it runs again already, and those files are its own
+                        self.forget_files(key.split("/")[0])
+                finally:
+                    self.waking.release()
                 self.tell(gone=key.split("/")[0])
                 if self.small == key.split("/")[0]:
                     self.small = None
@@ -2386,7 +2410,7 @@ class Home:
                 if job.state == "failed":
                     self.message = "\n".join(f"{self.names.get(a.get('id'), a.get('package') or a['file'])}: {a['problem']}" for a in job.apps if "problem" in a)
                 self.installer.answer(job.id, "close")
-            elif job and not self.sheet:
+            elif job and (not self.sheet or self.sheet != job.id and not self.over and self.front != HOME_INSTANCE):    # or the last one is just closing, over another app
                 self.sheet, self.sheet_ready = job.id, False
                 if self.over or not self.screen:    # the tray is open over an app, or there is no window
                     if not self.over and self.front != HOME_INSTANCE:
@@ -2414,10 +2438,11 @@ class Home:
             if self.sheet != id or self.installer.current:
                 return
             self.sheet, self.sheet_ready = None, False
-            if self.over:
-                self.front, self.over = self.over, None
+            if self.over and self.front == HOME_INSTANCE:   # else another app has come to the front meanwhile
+                self.front = self.over
                 self.turn.set()
                 self.tell(front=self.front)
+            self.over = None
         self.publish()
 
     def from_sheet(self, action, id):
@@ -2503,7 +2528,13 @@ class Home:
                 self.start_microg()
             except Error as e:
                 return str(e)
-        elif not self.is_running(key) and not self.wake(key) and not self.is_running(key):
+            return None
+        end = time.monotonic() + self.board.START
+        while (self.is_running(key) or key.split("/")[0] in self.closing) and time.monotonic() < end:
+            if self.board.reachable(key.split("/")[1]):
+                return None
+            time.sleep(0.02)    # it has only just started, or it is on its way out and has to start again
+        if not self.is_running(key) and not self.wake(key) and not self.is_running(key):
             return f"{key} cannot run now"
         return None
 
@@ -2512,6 +2543,8 @@ class Home:
         key = self.keys.get(instance)
         if not instance:
             self.go_home()
+        elif self.sheet and instance == self.over:
+            return      # it is there, under the sheet
         elif key and self.is_running(key):
             self.opening[instance] = time.time() + 1
             self.front = instance
@@ -2571,8 +2604,8 @@ class Home:
         for _ in range(200):
             if process.poll() is not None:
                 return None
-            with socket.socket(socket.AF_UNIX) as s:
-                if s.connect_ex(str(self.bus / f"{instance}.tray")) == 0:
+            with socket.socket(socket.AF_UNIX) as s, socket.socket(socket.AF_UNIX) as t:     # it takes requests at both
+                if s.connect_ex(str(self.bus / f"{instance}.tray")) == 0 and t.connect_ex(str(self.bus / f"{instance}.phone")) == 0:
                     return process
             time.sleep(0.1)
         return None
@@ -2722,7 +2755,7 @@ class Home:
         """The environment that loads the library into an app."""
         if not self.library:
             return {}
-        settings = {"APKBOX_BUS": str(self.bus), "DYLD_INSERT_LIBRARIES": str(self.library)}
+        settings = {"APKBOX_BUS": str(self.bus), "DYLD_INSERT_LIBRARIES": str(self.library), "CAPDROID_PHONE": str(os.getpid())}
         if instance not in (HOME_INSTANCE, *MICROG_INSTANCES):
             settings["APKBOX_INSTANCE"] = instance
         settings["APKBOX_PHOTOS"] = str(PHOTOS)
@@ -2958,7 +2991,10 @@ class Home:
             self.turn.set()
             self.tell(minimize=instance)
             return
-        self.front = HOME_INSTANCE
+        with self.sheets:
+            if self.sheet:
+                self.over = None    # it is not to come back when the sheet closes
+            self.front = HOME_INSTANCE
         self.turn.set()
         self.tell(home=HOME_INSTANCE)
 
@@ -3014,7 +3050,7 @@ class Home:
         if self.is_running(key):  # 0: with the task that its icon opens, the app may have several
             self.tell_app(instance, "foreground", *([] if start or activity else ["0"]), timeout=15)
         with self.lock:
-            process = self.children.get(key)
+            process = self.children.get(key) if self.is_running(key) else None
             if not process and woken:
                 with self.waking:
                     process = self.quiet.pop(key, None)
@@ -3034,10 +3070,11 @@ class Home:
                                  self.log_for(app), {**self.settings_for(instance), **self.debug.settings(key, app)})
                 self.children[key] = process
                 self.keys[instance] = key
+        self.board.touched(instance)    # it may ask for something as soon as it runs, before the window shows it
         try:
             code = wait_until_drawn(process, instance, 60, lambda: self.debug.holds(instance))
             if code is None:
-                if not self.screen:
+                if not self.screen and not (self.sheet and self.over == instance):
                     self.front = instance
                 if self.volume != 100:
                     self.tell_app(instance, "volume", str(self.volume))
@@ -3075,9 +3112,9 @@ class Home:
             if key.split("/")[0] == instance:
                 self.stop(process, instance)
 
-    def listen(self):
-        """Read the launcher's requests from its log."""
-        args = ["logcat", "--instance", HOME_INSTANCE, "-f", "ApkboxHome:I", "*:S"]
+    def listen(self, process):
+        """Read the launcher's requests from its log. CapDroid's own engine keeps the lines of earlier runs, which count no more."""
+        args = ["logcat", "--instance", HOME_INSTANCE, "-f", *([f"--pid={process.pid}"] if os.environ.get("CAPDROID_ENGINE") else []), "ApkboxHome:I", "*:S"]
         follow = Run(args, env=environment(), text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         (self.folder / "logcat.pid").write_text(str(follow.pid))
         for line in follow.stdout:
@@ -3264,7 +3301,7 @@ class Home:
                 self.tell(home=HOME_INSTANCE)
                 if not self.screen:
                     self.up.set()
-                self.background(self.listen)
+                self.background(self.listen, process)
                 if self.library:
                     self.background(self.watch_closed)
                     self.background(self.follow_life)
@@ -3320,7 +3357,7 @@ class Home:
         reason = report_reason(report) or (failure_reason(log) if log.exists() else "") or "it wrote no reason"
         if not sys.stderr.isatty():
             tail = [line if len(line) < 400 else line[:400] + " ..." for line in lines[-80:]]
-            text = "\n".join([*about_this_mac(), "", *(["..."] if len(tail) < len(lines) else []), *tail, *report, ""])
+            text = "\n".join([*about_this_mac(), "", *([lines[0], "..."] if len(tail) < len(lines) else []), *tail, *report, ""])
             print(without_home(text), file=sys.stderr)
         return Error(without_home(f"home screen {outcome(code)}: {reason}"))
 
@@ -3403,7 +3440,7 @@ def cmd_new(o):
         if not held:
             continue
         # One from before there was this file, or one that is still closing
-        if subprocess.run(command(["ctl", HOME_INSTANCE, "ping"]), env={**env, "ANDROID_CLI_APKSIM": "1"}, stdin=subprocess.DEVNULL,
+        if subprocess.run(command(["ctl", HOME_INSTANCE, "ping"]), env=environment(env), stdin=subprocess.DEVNULL,
                           capture_output=True, text=True).stdout.strip() == "pong":
             held.close()
             continue
@@ -3557,6 +3594,11 @@ def about_version(said):
 
 
 def cmd_doctor(o):
+    native = os.environ.get("CAPDROID_ENGINE")
+    if native:
+        print("native engine:", native)
+        print("version:      ", call("version").stdout.strip())
+        return
     cli = command([])[0]
     print("android CLI:", cli)
     said = subprocess.run([cli, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace").stdout
@@ -3680,6 +3722,7 @@ def main(argv=None):
     o = p.parse_args(argv)
     if extra and o.cmd not in ("run", "start", "raw"):
         p.error(f"{o.cmd} takes no options after --")
+    native = os.environ.get("CAPDROID_ENGINE")
     if o.phone and o.phone != NUMBER:
         env = phone_environment(o.phone)
         if o.cmd != "home" and not Path(env["APKBOX_HOME"]).is_dir():
@@ -3690,6 +3733,11 @@ def main(argv=None):
         return o.fn(o) or 0
     except Error as e:
         print(f"capdroid: {e}", file=sys.stderr)
+        return 1
+    except OSError as e:
+        if not native:
+            raise
+        print(f"capdroid: native engine {native!r}: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

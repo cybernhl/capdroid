@@ -77,7 +77,7 @@ class Settings:
         instance, package = key.split("/")
         root = self.sandboxes / instance
         inside = [root / "data/data" / package, root / "data/user_de/0" / package, root / "sdcard/Android/data" / package]
-        return [f / c for f in inside for c in ("cache", "code_cache")] if cache else inside + [root / "sdcard/Android/media" / package]
+        return [f / c for f in inside for c in ("cache", "code_cache")] if cache else inside + [root / "sdcard/Android/media" / package, root / "data/system/keystore" / package]
 
     def sizes(self, key):
         cache = sum(map(size, set(map(real, self.places(key, True)))))

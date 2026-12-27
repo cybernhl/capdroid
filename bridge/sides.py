@@ -3,6 +3,7 @@
 Each is a second apksim in a sandbox of its own, away from the installed apps, which has the app's code through a link and
 an empty data folder. It ends by itself when its app does or no longer needs it, and then its sandbox goes.
 """
+import contextlib
 import os
 import shutil
 import socket
@@ -34,7 +35,9 @@ class Sides:
                 sandbox = self.folder / "run" / str(number)
                 (sandbox / "data/system").mkdir(parents=True)
                 (sandbox / "data/app").symlink_to(code)
-                shutil.copy(Path(code).parent / "system/packages.json", sandbox / "data/system")
+                for known in ("packages.json", "features"):
+                    with contextlib.suppress(FileNotFoundError):
+                        shutil.copy(Path(code).parent / "system" / known, sandbox / "data/system")
                 (self.bus / str(number)).write_text(name)
                 settings = {k: v for k, v in self.settings_for(instance).items() if k not in ("APKBOX_INSTANCE", "APKBOX_PHOTOS")}
                 settings.update(APKBOX_SIDE=name, APKBOX_SIDE_NUMBER=str(number), APKBOX_SIDE_INSTANCE=instance, APKBOX_REST="1",

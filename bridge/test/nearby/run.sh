@@ -23,7 +23,7 @@ for A in offers finds; do
     APKBOX_BUS="$B/bus" APKBOX_INSTANCE="$A-$$" DYLD_INSERT_LIBRARIES="$PWD/../../bridge.dylib" android apksim -- run "$B/$A.apk" --instance "$A-$$" --fresh --headless --audio null --timeout 100 >"$B/$A.log" 2>&1 &
 done
 until grep -q "NEARBY.*: done" "$B/finds.log" || ! kill -0 $! 2>/dev/null; do
-    if grep -q "NEARBY.*: kill" "$B/finds.log" && [ -z "${KILLED:-}" ]; then KILLED=1; pkill -9 -f "$B/offers.apk"; fi
+    if grep -q "NEARBY.*: kill" "$B/finds.log" && [ -z "${KILLED:-}" ]; then KILLED=1; pkill -9 -f "$B/offers.apk|/offers-$$ "; fi
     sleep .2
 done
 cat "$B/offers.log" "$B/finds.log" | grep -aA8 "NEARBY" | grep -a "NEARBY\|	at" | sed 's/.*NEARBY *: : //' | grep -v '^done$\|^kill$' | tee "$B/said"

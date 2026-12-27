@@ -203,6 +203,9 @@ class Switchboard:
         elif front != asking and not (home and "show" in wish) and time.monotonic() - self.recent.get(asking, float("-inf")) > self.GRACE:
             raise Refused(f"{asking} is in the background")
         if "install" in wish or "uninstall" in wish:
+            until = time.monotonic() + 1.5
+            while self.look() != asking and time.monotonic() < until:   # it has just been opened, and is not in front yet
+                time.sleep(0.05)
             job = self.installer.offer(files(wish["install"]), asking) if "install" in wish \
                 else self.installer.offer_removal(self.key_for(wish["uninstall"]) or wish["uninstall"], asking)
             (job.closed if wish.get("closed") else job.over).wait()

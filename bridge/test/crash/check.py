@@ -72,11 +72,14 @@ def crash(kind):
         return kind, "it did not end: " + phone.communicate()[0]
 
 
-KINDS = [("SIGABRT", "parsed_options"), ("SIGABRT", "heap.cc"), ("SIGABRT", "libandroid_runtime"), ("SIGSEGV", "libandroid_runtime")]
+LATE = "Typeface" if os.environ.get("CAPDROID_ENGINE") else "libandroid_runtime"
+KINDS = [("SIGABRT", "parsed_options"), ("SIGABRT", "heap.cc"), ("SIGABRT", LATE), ("SIGSEGV", LATE)]
+# A signal from outside can come anywhere: in Java code too, where the runtime takes a bad address for its own mistake
+WHERE = r" in \S+ \((lib\w+\.\w+|dalvikvm)\)$| in Java code$|Check failed: " if os.environ.get("CAPDROID_ENGINE") else "in droidsim::presenter::runMainThreadLoop"
 with ThreadPoolExecutor(len(KINDS)) as pool:
     for (name, words), said in pool.map(crash, KINDS):
         last = said.strip().splitlines()[-1] if said.strip() else ""
         what = f"phone: {name} at {words}"
-        check(last.startswith("capdroid: home screen crashed") and "in droidsim::presenter::runMainThreadLoop" in last and "profile" not in last, f"{what}: {last[10:]}", said[-1500:])
+        check(last.startswith("capdroid: home screen crashed") and re.search(WHERE, last) and "profile" not in last, f"{what}: {last[10:]}", said[-1500:])
         check("macOS " in said and FIRST[:40] in said and "/Users/" not in said, f"{what}: the log is told, without the home folder", said[:1500])
 sys.exit(bool(failed))
