@@ -1,0 +1,735 @@
+//! What SurfaceFlinger does on a phone, for the one app of this process: keeps the tree of layers, takes the frames that are
+//! drawn into them, and puts them together into one picture. Pixels are RGBA, 8 bits each, with the colour already multiplied by alpha.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+pub struct Pixels {
+    pub width: usize,
+    pub height: usize,
+    pub data: Vec<u32>,
+}
+
+impl Pixels {
+    pub fn new(width: usize, height: usize) -> Pixels {
+        Pixels { width, height, data: vec![0; width * height] }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Rect {
+    pub fn and(self, o: Rect) -> Rect {
+        Rect { left: self.left.max(o.left), top: self.top.max(o.top), right: self.right.min(o.right), bottom: self.bottom.min(o.bottom) }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.left >= self.right || self.top >= self.bottom
+    }
+}
+
+/// What a transaction changes in a layer.
+#[derive(Clone, Debug)]
+pub enum Change {
+    Position(f32, f32),
+    Scale(f32, f32),
+    Order(i32),
+    Relative(i32, i32),
+    Alpha(f32),
+    Shown(bool),
+    Crop(Option<Rect>),
+    Color([f32; 3]),
+    Opaque(bool),
+    Parent(Option<i32>),
+}
+
+struct Layer {
+    name: String,
+    parent: Option<i32>,
+    handles: u32,
+    position: (f32, f32),
+    scale: (f32, f32),
+    order: i32,
+    relative: Option<i32>,
+    alpha: f32,
+    shown: bool,
+    crop: Option<Rect>,
+    color: Option<[f32; 3]>,
+    opaque: bool,
+    front: Option<Arc<Pixels>>,
+}
+
+/// Where a layer ends up: its place, its size, how much of it is seen, and what may be painted.
+#[derive(Clone, Copy)]
+struct Place {
+    x: f32,
+    y: f32,
+    sx: f32,
+    sy: f32,
+    alpha: f32,
+    clip: Rect,
+}
+
+#[derive(Default)]
+pub struct Scene {
+    layers: BTreeMap<i32, Layer>,
+    last: i32,
+    /// Grows with every change that can be seen
+    pub version: u64,
+    /// How many times the display had something new to show, and for which refreshes there is something
+    pub shown: u64,
+    slots: BTreeSet<u64>,
+}
+
+impl Scene {
+    fn changed(&mut self) {
+        self.version += 1;
+        self.count();
+        self.slots.insert(slot());
+    }
+
+    /// What changes before a refresh of the display comes with that refresh, however much it is.
+    fn count(&mut self) -> u64 {
+        let now = slot();
+        while self.slots.first().is_some_and(|s| *s < now) {
+            self.slots.pop_first();
+            self.shown += 1;
+        }
+        self.shown
+    }
+
+    pub fn add(&mut self, name: &str, parent: Option<i32>) -> i32 {
+        self.last += 1;
+        self.layers.insert(self.last, Layer {
+            name: name.into(), parent, handles: 1, position: (0., 0.), scale: (1., 1.), order: 0, relative: None, alpha: 1., shown: true,
+            crop: None, color: None, opaque: false, front: None,
+        });
+        self.last
+    }
+
+    pub fn hold(&mut self, id: i32) {
+        if let Some(l) = self.layers.get_mut(&id) {
+            l.handles += 1;
+        }
+    }
+
+    /// One handle less. A layer without a handle stays for as long as the one it belongs to.
+    pub fn release(&mut self, id: i32) {
+        let Some(l) = self.layers.get_mut(&id) else { return };
+        l.handles = l.handles.saturating_sub(1);
+        let parent = l.parent;
+        if l.handles == 0 && !parent.is_some_and(|p| self.layers.contains_key(&p)) {
+            self.remove(id);
+        }
+    }
+
+    fn remove(&mut self, id: i32) {
+        self.layers.remove(&id);
+        self.changed();
+        let children: Vec<i32> = self.layers.iter().filter(|(_, l)| l.parent == Some(id)).map(|(i, _)| *i).collect();
+        for child in children {
+            if self.layers[&child].handles == 0 {
+                self.remove(child);
+            }
+        }
+    }
+
+    pub fn change(&mut self, id: i32, change: &Change) {
+        let Some(l) = self.layers.get_mut(&id) else { return };
+        match *change {
+            Change::Position(x, y) => l.position = (x, y),
+            Change::Scale(x, y) => l.scale = (x, y),
+            Change::Order(z) => (l.order, l.relative) = (z, None),
+            Change::Relative(to, z) => (l.order, l.relative) = (z, Some(to)),
+            Change::Alpha(a) => l.alpha = a.clamp(0., 1.),
+            Change::Shown(yes) => l.shown = yes,
+            Change::Crop(r) => l.crop = r,
+            Change::Color(c) => l.color = Some(c),
+            Change::Opaque(yes) => l.opaque = yes,
+            Change::Parent(p) => l.parent = p,
+        }
+        self.changed();
+        if let Change::Parent(None) = change {
+            if self.layers[&id].handles == 0 {
+                self.remove(id);
+            }
+        }
+    }
+
+    pub fn show(&mut self, id: i32, frame: Arc<Pixels>, slot: u64) {
+        if let Some(l) = self.layers.get_mut(&id) {
+            l.front = Some(frame);
+            self.version += 1;
+            self.count();
+            self.slots.insert(slot);
+        }
+    }
+
+    /// The layers above or below their parent, the lowest first. A detached layer, whose parent is gone, is not seen.
+    fn children(&self, of: Option<i32>) -> Vec<(i32, i32)> {
+        let mut found: Vec<(i32, i32)> = self.layers.iter()
+            .filter(|(_, l)| match l.relative.filter(|r| self.layers.contains_key(r)) {
+                Some(to) => of == Some(to),
+                None => l.parent == of,
+            })
+            .map(|(id, l)| (l.order, *id)).collect();
+        found.sort();
+        found
+    }
+
+    pub fn draw(&self, to: &mut Pixels) {
+        to.data.fill(0xff00_0000);
+        let clip = Rect { left: 0, top: 0, right: to.width as i32, bottom: to.height as i32 };
+        for (_, id) in self.children(None) {
+            self.layer(id, Place { x: 0., y: 0., sx: 1., sy: 1., alpha: 1., clip }, to, 0);
+        }
+    }
+
+    fn layer(&self, id: i32, on: Place, to: &mut Pixels, deep: u32) {
+        let l = &self.layers[&id];
+        if !l.shown || deep > 64 {
+            return;
+        }
+        let mut at = Place {
+            x: on.x + l.position.0 * on.sx, y: on.y + l.position.1 * on.sy, sx: on.sx * l.scale.0, sy: on.sy * l.scale.1, alpha: on.alpha * l.alpha, clip: on.clip,
+        };
+        if let Some(c) = l.crop {
+            at.clip = at.clip.and(place(&at, c));
+        }
+        let children = self.children(Some(id));
+        for (_, child) in children.iter().filter(|c| c.0 < 0) {
+            self.layer(*child, at, to, deep + 1);
+        }
+        if at.alpha > 0. && !at.clip.is_empty() {
+            match (&l.front, l.color) {
+                (Some(front), _) => paint(front, &at, l.opaque, to),
+                (None, Some(c)) => fill(c, &at, to),
+                _ => {}
+            }
+        }
+        for (_, child) in children.iter().filter(|c| c.0 >= 0) {
+            self.layer(*child, at, to, deep + 1);
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        self.layers.iter().map(|(id, l)| {
+            let size = l.front.as_ref().map_or("no picture".into(), |p| format!("{}x{}", p.width, p.height));
+            format!("{id} {:?} on {:?} at {:?} order {} {} {size}\n", l.name, l.parent, l.position, l.order, if l.shown { "shown" } else { "hidden" })
+        }).collect()
+    }
+}
+
+fn place(at: &Place, r: Rect) -> Rect {
+    Rect {
+        left: (at.x + r.left as f32 * at.sx).round() as i32,
+        top: (at.y + r.top as f32 * at.sy).round() as i32,
+        right: (at.x + r.right as f32 * at.sx).round() as i32,
+        bottom: (at.y + r.bottom as f32 * at.sy).round() as i32,
+    }
+}
+
+/// Multiplies all four channels of a pixel by a / 256.
+#[inline]
+fn scale(p: u32, a: u32) -> u32 {
+    let low = ((p & 0x00ff_00ff) * a >> 8) & 0x00ff_00ff;
+    let high = ((p >> 8 & 0x00ff_00ff) * a) & 0xff00_ff00;
+    low | high
+}
+
+#[inline]
+fn over(top: u32, under: u32) -> u32 {
+    match top >> 24 {
+        255 => top,
+        a => top.wrapping_add(scale(under, 256 - a)),
+    }
+}
+
+fn fill(c: [f32; 3], at: &Place, to: &mut Pixels) {
+    let channel = |v: f32| (v.clamp(0., 1.) * at.alpha * 255.).round() as u32;
+    let pixel = channel(1.) << 24 | channel(c[2]) << 16 | channel(c[1]) << 8 | channel(c[0]);
+    for y in at.clip.top as usize..at.clip.bottom as usize {
+        let row = y * to.width;
+        for p in &mut to.data[row + at.clip.left as usize..row + at.clip.right as usize] {
+            *p = over(pixel, *p);
+        }
+    }
+}
+
+fn paint(from: &Pixels, at: &Place, opaque: bool, to: &mut Pixels) {
+    let whole = place(at, Rect { left: 0, top: 0, right: from.width as i32, bottom: from.height as i32 });
+    let seen = whole.and(at.clip);
+    if seen.is_empty() || from.width == 0 || from.height == 0 {
+        return;
+    }
+    let alpha = (at.alpha * 256.).round() as u32;
+    let same = at.sx == 1. && at.sy == 1.;
+    for y in seen.top..seen.bottom {
+        let row = y as usize * to.width;
+        let out = &mut to.data[row + seen.left as usize..row + seen.right as usize];
+        let sy = if same { y - whole.top } else { ((y - whole.top) as f32 / at.sy) as i32 };
+        let source = &from.data[(sy as usize).min(from.height - 1) * from.width..][..from.width];
+        if same {
+            let start = (seen.left - whole.left) as usize;
+            let source = &source[start..start + out.len()];
+            if alpha == 256 && opaque {
+                out.copy_from_slice(source);
+                out.iter_mut().for_each(|p| *p |= 0xff00_0000);
+            } else if alpha == 256 {
+                out.iter_mut().zip(source).for_each(|(p, s)| *p = over(*s, *p));
+            } else {
+                let solid = if opaque { 0xff00_0000 } else { 0 };
+                out.iter_mut().zip(source).for_each(|(p, s)| *p = over(scale(*s | solid, alpha), *p));
+            }
+        } else {
+            for (i, p) in out.iter_mut().enumerate() {
+                let sx = ((seen.left - whole.left) as f32 + i as f32) / at.sx;
+                let s = source[(sx as usize).min(from.width - 1)] | if opaque { 0xff00_0000 } else { 0 };
+                *p = over(if alpha == 256 { s } else { scale(s, alpha) }, *p);
+            }
+        }
+    }
+}
+
+// ---- for C++ -------------------------------------------------------------------------------------------------------------------
+
+struct Screen {
+    scene: Mutex<Scene>,
+    changed: Condvar,
+}
+
+static SCREEN: Screen =
+    Screen { scene: Mutex::new(Scene { layers: BTreeMap::new(), last: 0, version: 0, shown: 0, slots: BTreeSet::new() }), changed: Condvar::new() };
+
+fn scene() -> MutexGuard<'static, Scene> {
+    SCREEN.scene.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub type Transaction = Vec<(i32, Change)>;
+
+/// The display's refreshes in a second, in thousandths
+static RATE: AtomicU64 = AtomicU64::new(60_000);
+static START: OnceLock<Instant> = OnceLock::new();
+
+/// Which refresh of the display is next.
+fn slot() -> u64 {
+    let since = START.get_or_init(Instant::now).elapsed().as_nanos() as u64;
+    (since as u128 * RATE.load(Relaxed) as u128 / 1_000_000_000_000) as u64
+}
+
+/// Until the refresh with this number.
+fn until(slot: u64) -> Duration {
+    let at = Duration::from_nanos((slot as u128 * 1_000_000_000_000 / RATE.load(Relaxed) as u128) as u64 + 1);
+    at.saturating_sub(START.get_or_init(Instant::now).elapsed())
+}
+
+#[no_mangle]
+pub extern "C" fn cap_screen_rate(rate: f32) {
+    RATE.store((rate.clamp(1.0, 1000.0) * 1000.0) as u64, Relaxed);
+}
+
+/// How often the display has had something new to show.
+#[no_mangle]
+pub extern "C" fn cap_screen_shown() -> u64 {
+    scene().count()
+}
+
+/// A layer's drawing surface. The app draws into `back`, which keeps its content, and cap_window_post shows a copy.
+pub struct Window {
+    /// The refresh for which it has drawn last
+    slot: u64,
+    layer: i32,
+    back: Pixels,
+    spare: Vec<Arc<Pixels>>,
+    pub frames: u64,
+}
+
+/// # Safety
+/// `name` is a C string.
+#[no_mangle]
+pub unsafe extern "C" fn cap_layer_new(name: *const c_char, parent: i32) -> i32 {
+    let name = CStr::from_ptr(name).to_string_lossy();
+    scene().add(&name, (parent != 0).then_some(parent))
+}
+
+#[no_mangle]
+pub extern "C" fn cap_layer_hold(id: i32) {
+    scene().hold(id);
+}
+
+#[no_mangle]
+pub extern "C" fn cap_layer_release(id: i32) {
+    scene().release(id);
+    SCREEN.changed.notify_all();
+}
+
+#[no_mangle]
+pub extern "C" fn cap_transaction_new() -> *mut Transaction {
+    Box::into_raw(Box::default())
+}
+
+/// # Safety
+/// `t` came from cap_transaction_new and is not used again.
+#[no_mangle]
+pub unsafe extern "C" fn cap_transaction_free(t: *mut Transaction) {
+    drop(Box::from_raw(t));
+}
+
+/// Adds a change; `what` is its place in `Change`.
+/// # Safety
+/// `t` came from cap_transaction_new.
+#[no_mangle]
+pub unsafe extern "C" fn cap_transaction_set(t: *mut Transaction, layer: i32, what: u32, a: f32, b: f32, c: f32, d: f32) {
+    let whole = |v: f32| v as i32;
+    let change = match what {
+        0 => Change::Position(a, b),
+        1 => Change::Scale(a, b),
+        4 => Change::Alpha(a),
+        5 => Change::Shown(a != 0.),
+        6 => Change::Crop((a < c && b < d).then_some(Rect { left: whole(a), top: whole(b), right: whole(c), bottom: whole(d) })),
+        7 => Change::Color([a, b, c]),
+        8 => Change::Opaque(a != 0.),
+        _ => return,
+    };
+    (*t).push((layer, change));
+}
+
+/// The same for changes of whole numbers: the order (2), the order next to another layer (3) and the parent (9).
+/// # Safety
+/// `t` came from cap_transaction_new.
+#[no_mangle]
+pub unsafe extern "C" fn cap_transaction_order(t: *mut Transaction, layer: i32, what: u32, other: i32, order: i32) {
+    (*t).push((layer, match what {
+        2 => Change::Order(order),
+        3 => Change::Relative(other, order),
+        9 => Change::Parent((other != 0).then_some(other)),
+        _ => return,
+    }));
+}
+
+/// # Safety
+/// Both came from cap_transaction_new.
+#[no_mangle]
+pub unsafe extern "C" fn cap_transaction_merge(into: *mut Transaction, from: *mut Transaction) {
+    (*into).append(&mut *from);
+}
+
+/// # Safety
+/// `t` came from cap_transaction_new.
+#[no_mangle]
+pub unsafe extern "C" fn cap_transaction_apply(t: *mut Transaction) {
+    let mut s = scene();
+    for (layer, change) in (*t).drain(..) {
+        s.change(layer, &change);
+    }
+    drop(s);
+    SCREEN.changed.notify_all();
+}
+
+#[no_mangle]
+pub extern "C" fn cap_window_new(layer: i32, width: i32, height: i32) -> *mut Window {
+    let back = Pixels::new(width.max(1) as usize, height.max(1) as usize);
+    Box::into_raw(Box::new(Window { layer, back, spare: Vec::new(), frames: 0, slot: 0 }))
+}
+
+/// # Safety
+/// `w` came from cap_window_new and is not used again.
+#[no_mangle]
+pub unsafe extern "C" fn cap_window_free(w: *mut Window) {
+    drop(Box::from_raw(w));
+}
+
+/// Gives a window another layer or size. Its pixels are new when the size changes.
+/// # Safety
+/// `w` came from cap_window_new, and nobody draws into it now.
+#[no_mangle]
+pub unsafe extern "C" fn cap_window_set(w: *mut Window, layer: i32, width: i32, height: i32) {
+    let (width, height) = (width.max(1) as usize, height.max(1) as usize);
+    (*w).layer = layer;
+    if ((*w).back.width, (*w).back.height) != (width, height) {
+        (*w).back = Pixels::new(width, height);
+        (*w).spare.clear();
+    }
+}
+
+/// # Safety
+/// `w` came from cap_window_new.
+#[no_mangle]
+pub unsafe extern "C" fn cap_window_pixels(w: *mut Window, width: *mut i32, height: *mut i32) -> *mut c_void {
+    let back = &mut (*w).back;
+    (*width, *height) = (back.width as i32, back.height as i32);
+    back.data.as_mut_ptr().cast()
+}
+
+/// How many pictures a second the display shows.
+#[no_mangle]
+pub extern "C" fn cap_screen_rate_now() -> f32 {
+    RATE.load(Relaxed) as f32 / 1000.0
+}
+
+/// `in_turn`: no picture is left out. Otherwise a newer one replaces one that has not been shown.
+/// Shows what has been drawn. Returns the number of this frame.
+/// # Safety
+/// `w` came from cap_window_new, and nobody draws into it now.
+#[no_mangle]
+pub unsafe extern "C" fn cap_window_post(w: *mut Window, in_turn: bool) -> u64 {
+    let w = &mut *w;
+    // As on a phone, each frame drawn in turn has a refresh of its own, and who draws faster than the display shows has to wait
+    let now = slot();
+    w.slot = if in_turn { now.max(w.slot + 1) } else { now.max(w.slot) };
+    if in_turn && w.slot > now + 1 {
+        std::thread::sleep(until(w.slot - 1));
+    }
+    // A frame that neither the screen nor anybody who draws it holds any longer is used again
+    let free = w.spare.iter().position(|p| Arc::strong_count(p) == 1);
+    let mut frame = free.map(|i| w.spare.swap_remove(i)).unwrap_or_else(|| Arc::new(Pixels::new(w.back.width, w.back.height)));
+    if let Some(pixels) = Arc::get_mut(&mut frame) {
+        pixels.data.copy_from_slice(&w.back.data);
+    }
+    w.spare.push(frame.clone());
+    w.spare.truncate(3);
+    scene().show(w.layer, frame, w.slot);
+    SCREEN.changed.notify_all();
+    w.frames += 1;
+    w.frames
+}
+
+/// Waits until the screen is newer than `seen`, for at most `ms`. Returns what it is now.
+#[no_mangle]
+pub extern "C" fn cap_screen_wait(seen: u64, ms: u32) -> u64 {
+    let until = Instant::now() + Duration::from_millis(ms.into());
+    let mut s = scene();
+    while s.version == seen {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        s = SCREEN.changed.wait_timeout(s, left).map(|(s, _)| s).unwrap_or_else(|e| e.into_inner().0);
+    }
+    s.version
+}
+
+/// Draws the whole screen into `out`, which has room for width * height pixels.
+/// # Safety
+/// See above.
+#[no_mangle]
+pub unsafe extern "C" fn cap_screen_draw(out: *mut u32, width: i32, height: i32) {
+    let picture = picture(width, height);
+    std::ptr::copy_nonoverlapping(picture.data.as_ptr(), out, picture.data.len());
+}
+
+fn picture(width: i32, height: i32) -> Pixels {
+    let mut to = Pixels::new(width.max(0) as usize, height.max(0) as usize);
+    scene().draw(&mut to);
+    to
+}
+
+/// A picture of the screen as a PNG file. Give it back to cap_bytes_free.
+/// # Safety
+/// `size` can be written to.
+#[no_mangle]
+pub unsafe extern "C" fn cap_screen_png(width: i32, height: i32, size: *mut usize) -> *mut u8 {
+    let file = png(&picture(width, height)).into_boxed_slice();
+    *size = file.len();
+    Box::into_raw(file).cast()
+}
+
+/// # Safety
+/// Both came from cap_screen_png.
+#[no_mangle]
+pub unsafe extern "C" fn cap_bytes_free(bytes: *mut u8, size: usize) {
+    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(bytes, size)));
+}
+
+/// What is on the screen, for a person to read. Free it with cap_text_free.
+#[no_mangle]
+pub extern "C" fn cap_screen_describe() -> *mut c_char {
+    std::ffi::CString::new(scene().describe().replace('\0', "")).unwrap_or_default().into_raw()
+}
+
+/// # Safety
+/// `text` came from cap_screen_describe.
+#[no_mangle]
+pub unsafe extern "C" fn cap_text_free(text: *mut c_char) {
+    drop(std::ffi::CString::from_raw(text));
+}
+
+#[link(name = "z")]
+extern "C" {
+    fn compress2(to: *mut u8, room: *mut usize, from: *const u8, len: usize, level: i32) -> i32;
+    fn compressBound(len: usize) -> usize;
+    fn crc32(crc: usize, from: *const u8, len: u32) -> usize;
+}
+
+/// A picture as a PNG file.
+pub fn png(p: &Pixels) -> Vec<u8> {
+    let mut raw = Vec::with_capacity((p.width * 3 + 1) * p.height);
+    for row in p.data.chunks(p.width.max(1)) {
+        raw.push(0);
+        row.iter().for_each(|v| raw.extend_from_slice(&v.to_le_bytes()[..3]));
+    }
+    // SAFETY: zlib gets the sizes of both buffers, and says how much of the second it used
+    let packed = unsafe {
+        let mut size = compressBound(raw.len());
+        let mut to = vec![0; size];
+        compress2(to.as_mut_ptr(), &mut size, raw.as_ptr(), raw.len(), 1);
+        to.truncate(size);
+        to
+    };
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut part = |kind: &[u8], data: &[u8]| {
+        let body = [kind, data].concat();
+        out.extend((data.len() as u32).to_be_bytes());
+        out.extend(&body);
+        // SAFETY: the pointer and the length are those of `body`
+        out.extend((unsafe { crc32(0, body.as_ptr(), body.len() as u32) } as u32).to_be_bytes());
+    };
+    let mut head = Vec::from((p.width as u32).to_be_bytes());
+    head.extend((p.height as u32).to_be_bytes());
+    head.extend([8, 2, 0, 0, 0]);
+    part(b"IHDR", &head);
+    part(b"IDAT", &packed);
+    part(b"IEND", &[]);
+    out
+}
+
+/// The names of all layers with a picture, and its size. For tests.
+pub fn pictures(s: &Scene) -> HashMap<String, (usize, usize)> {
+    s.layers.values().filter_map(|l| l.front.as_ref().map(|p| (l.name.clone(), (p.width, p.height)))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RED: u32 = 0xff00_00ff;
+    const GREEN: u32 = 0xff00_ff00;
+    const BLACK: u32 = 0xff00_0000;
+
+    fn plain(w: usize, h: usize, p: u32) -> Arc<Pixels> {
+        Arc::new(Pixels { width: w, height: h, data: vec![p; w * h] })
+    }
+
+    fn drawn(s: &Scene) -> Pixels {
+        let mut to = Pixels::new(4, 4);
+        s.draw(&mut to);
+        to
+    }
+
+    #[test]
+    fn later_layers_lie_on_top_and_order_wins() {
+        let mut s = Scene::default();
+        let (a, b) = (s.add("a", None), s.add("b", None));
+        s.show(a, plain(4, 4, RED), 0);
+        s.show(b, plain(2, 2, GREEN), 0);
+        s.change(b, &Change::Position(1., 1.));
+        let p = drawn(&s);
+        assert_eq!([p.data[0], p.data[5], p.data[10], p.data[15]], [RED, GREEN, GREEN, RED]);
+        s.change(a, &Change::Order(1));
+        assert_eq!(drawn(&s).data[5], RED);
+    }
+
+    #[test]
+    fn half_seen() {
+        let mut s = Scene::default();
+        let a = s.add("a", None);
+        s.show(a, plain(4, 4, 0xffff_ffff), 0);
+        s.change(a, &Change::Alpha(0.5));
+        let v = drawn(&s).data[0];
+        assert!(v >> 24 >= 254 && (126..=129).contains(&(v & 0xff)), "{v:x}");
+        s.change(a, &Change::Alpha(0.));
+        assert_eq!(drawn(&s).data[0], BLACK);
+    }
+
+    #[test]
+    fn a_child_moves_with_its_parent_and_is_cropped_by_it() {
+        let mut s = Scene::default();
+        let a = s.add("a", None);
+        let b = s.add("b", Some(a));
+        s.show(b, plain(4, 4, GREEN), 0);
+        s.change(a, &Change::Position(1., 0.));
+        s.change(a, &Change::Crop(Some(Rect { left: 0, top: 0, right: 2, bottom: 1 })));
+        let p = drawn(&s);
+        assert_eq!(p.data[..8], [BLACK, GREEN, GREEN, BLACK, BLACK, BLACK, BLACK, BLACK]);
+        s.change(a, &Change::Shown(false));
+        assert_eq!(drawn(&s).data[1], BLACK);
+    }
+
+    #[test]
+    fn a_negative_order_lies_below_the_parent() {
+        let mut s = Scene::default();
+        let a = s.add("window", None);
+        let hole = Arc::new(Pixels { width: 2, height: 1, data: vec![RED, 0] });
+        s.show(a, hole, 0);
+        let b = s.add("video", Some(a));
+        s.show(b, plain(4, 4, GREEN), 0);
+        s.change(b, &Change::Order(-1));
+        assert_eq!(drawn(&s).data[..2], [RED, GREEN]);
+    }
+
+    #[test]
+    fn scaled_and_outside_of_the_screen() {
+        let mut s = Scene::default();
+        let a = s.add("a", None);
+        s.show(a, Arc::new(Pixels { width: 2, height: 1, data: vec![RED, GREEN] }), 0);
+        s.change(a, &Change::Scale(4., 4.));
+        s.change(a, &Change::Position(-2., -1.));
+        assert_eq!(drawn(&s).data[..4], [RED, RED, GREEN, GREEN]);
+    }
+
+    #[test]
+    fn a_layer_goes_with_its_last_handle_unless_it_belongs_to_another() {
+        let mut s = Scene::default();
+        let a = s.add("a", None);
+        let b = s.add("b", Some(a));
+        s.release(b);
+        assert_eq!(s.layers.len(), 2);
+        s.hold(a);
+        s.release(a);
+        assert_eq!(s.layers.len(), 2);
+        s.release(a);
+        assert_eq!(s.layers.len(), 0);
+    }
+
+    #[test]
+    fn a_window_shows_only_what_was_posted() {
+        // SAFETY: everything comes from the functions that made it
+        unsafe {
+            let layer = cap_layer_new(c"w".as_ptr(), 0);
+            let w = cap_window_new(layer, 2, 2);
+            let (mut width, mut height) = (0, 0);
+            let p = cap_window_pixels(w, &mut width, &mut height).cast::<u32>();
+            assert_eq!((width, height), (2, 2));
+            let mut screen = [0; 4];
+            *p = RED;
+            cap_screen_draw(screen.as_mut_ptr(), 2, 2);
+            assert_eq!(screen[0], BLACK);
+            let before = cap_screen_wait(u64::MAX, 0);
+            for i in 1..=5 {
+                assert_eq!(cap_window_post(w, true), i);
+            }
+            assert!(cap_screen_wait(before, 1000) > before);
+            *p = GREEN;
+            cap_screen_draw(screen.as_mut_ptr(), 2, 2);
+            assert_eq!(screen[0], RED);
+            cap_window_free(w);
+            cap_layer_release(layer);
+        }
+    }
+
+    #[test]
+    fn a_file_that_others_can_read() {
+        let file = png(&Pixels { width: 1, height: 1, data: vec![RED] });
+        assert_eq!(&file[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&file[file.len() - 12..], [0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82]);
+    }
+}
