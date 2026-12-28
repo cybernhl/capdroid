@@ -43,6 +43,11 @@ fn both(protection: c_int) -> bool {
 
 pub unsafe extern "C" fn mmap(address: *mut c_void, length: usize, protection: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void {
     let protection = protection & 7;
+    // MAP_ANONYMOUS is 0x20. A memory file sealed against writing cannot get a new mapping that writes.
+    if flags & 0x20 == 0 && protection & 2 != 0 && super::files::memfd_write_sealed(fd) {
+        errno::set(errno::EPERM);
+        return MAP_FAILED;
+    }
     let first = if both(protection) { protection & !4 } else { protection };
     // a private part of a file that does not begin at one of macOS's pages is read into memory of its own
     let copied = flags & 0x20 == 0 && offset as usize % PAGE != 0 && flags & 3 == 2;

@@ -244,6 +244,37 @@ fn ask(instance: &str, line: &str) -> Result<String, String> {
     crate::ask(instance, line).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// `uiautomator dump` of the app on screen, as accessibility tells it.
+fn uiautomator(args: &[&str], io: &mut Io) -> Result<i32, String> {
+    match args {
+        ["dump", rest @ ..] => {
+            let flags: Vec<&str> = rest.iter().copied().filter(|w| w.starts_with("--")).collect();
+            let files: Vec<&str> = rest.iter().copied().filter(|w| !w.starts_with("--")).collect();
+            if files.len() > 1 || flags.iter().any(|f| !matches!(*f, "--compressed" | "--windows" | "--verbose")) {
+                return Err("usage: uiautomator dump [--compressed] [--windows] [FILE]".into());
+            }
+            let path = files.first().copied().unwrap_or("/sdcard/window_dump.xml");
+            let instance = front()?;
+            let xml = ask(&instance, &format!("uiautomator {}", flags.join(" ")))?;
+            let said = format!("UI hierchary dumped to: {path}\n");
+            if matches!(path, "/dev/tty" | "/dev/stdout" | "/proc/self/fd/1") {
+                io.out.write_all(xml.as_bytes()).map_err(|_| "output closed")?;
+                io.out.write_all(said.as_bytes()).map_err(|_| "output closed")?;
+            } else {
+                let at = normalize("/", path);
+                if !(at.starts_with("/sdcard/") || at.starts_with("/data/local/tmp/")) {
+                    return Err(format!("cannot write {path}: use a file in /sdcard or /data/local/tmp"));
+                }
+                create(&at).and_then(|mut f| f.write_all(xml.as_bytes())).map_err(|e| format!("{path}: {}", words_of(&e)))?;
+                io.out.write_all(said.as_bytes()).map_err(|_| "output closed")?;
+            }
+            Ok(0)
+        }
+        [] => Err("usage: uiautomator dump [--compressed] [--windows] [FILE]".into()),
+        _ => Err("uiautomator: only `uiautomator dump` works on CapDroid, not events or runtest".into()),
+    }
+}
+
 fn force_stop(instance: &Instance) -> Result<(), String> {
     unsafe extern "C" {
         fn kill(pid: i32, signal: i32) -> i32;
@@ -273,6 +304,14 @@ fn start(instance: &Instance, package: &str, words: &[String]) -> Result<(), Str
     let mut run = Command::new(env::current_exe().map_err(|e| e.to_string())?);
     run.args(["run", package, "--instance", &instance.name, "--headless"]);
     let profile = instance.path.join("profile.json");
+    if !profile.is_file() {
+        if let Ok(home) = Instance::new("apkbox-home") {
+            let from = home.path.join("profile.json");
+            if from.is_file() {
+                let _ = fs::copy(&from, &profile);
+            }
+        }
+    }
     if profile.is_file() {
         run.arg("--profile").arg(profile);
     }
@@ -1018,14 +1057,12 @@ impl Shell {
                 writeln!(io.out, "{}", said.trim_end_matches('\n')).map_err(|_| "output closed")?;
             }
             "settings" => return settings(args, io),
+            "uiautomator" => return uiautomator(args, io),
             "screencap" => {
                 if !flags.contains('p') && !names.first().is_some_and(|n| n.ends_with(".png")) {
                     return Err("only PNG pictures here: use screencap -p".into());
                 }
                 let instance = front()?;
-                if ask(&instance, "windows")?.contains("\"secure\":true") {
-                    return Err("a window that must not be captured is on screen".into());
-                }
                 let picture = crate::ask(&instance, "screenshot")?;
                 match names.first() {
                     Some(file) => create(&at(file)).and_then(|mut f| f.write_all(&picture)).map_err(|e| format!("{file}: {}", words_of(&e)))?,

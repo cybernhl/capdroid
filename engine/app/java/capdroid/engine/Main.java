@@ -58,6 +58,7 @@ public class Main {
         String name = options.get("app");
         System.loadLibrary("android_runtime");
         System.loadLibrary("capdroid_app");
+        android.webkit.WebViewFactory.prepareWebViewInZygote();
         if (options.containsKey("audio")) {   // `null`: nothing is heard. libandroid_runtime.so reads it
             android.os.SystemProperties.set("debug.capdroid.audio", options.get("audio"));
         }
@@ -101,6 +102,11 @@ public class Main {
         for (String f : new String[] {"data/data/" + name + "/cache", "data/data/" + name + "/code_cache", "data/data/" + name + "/files", "data/user_de/0/" + name}) {
             new File(root, f).mkdirs();
         }
+        if (packages.get(InputMethods.PACKAGE) != null) {
+            for (String f : new String[] {"data/data/" + InputMethods.PACKAGE, "data/user_de/0/" + InputMethods.PACKAGE}) {
+                new File(root, f).mkdirs();
+            }
+        }
 
         // What all processes of a phone see of each other
         com.android.internal.os.ApplicationSharedMemory shared = com.android.internal.os.ApplicationSharedMemory.create();
@@ -141,6 +147,7 @@ public class Main {
         begin.invoke(null);
         libcore.content.type.MimeMap.setDefaultSupplier(android.content.type.DefaultMimeMapFactory::create);
         new Control(new File(options.getOrDefault("socket", root + "/control.sock"))).start();
+        ScreenLink.watch();
 
         java.lang.reflect.Constructor<ActivityThread> made = ActivityThread.class.getDeclaredConstructor();
         made.setAccessible(true);
@@ -198,7 +205,8 @@ public class Main {
         File file = new File(root, "data/system/features");
         return new java.util.HashSet<>(file.exists() ? Files.readAllLines(file.toPath()) : List.of(
                 PackageManager.FEATURE_TOUCHSCREEN, PackageManager.FEATURE_TOUCHSCREEN_MULTITOUCH, PackageManager.FEATURE_FAKETOUCH, PackageManager.FEATURE_WIFI,
-                PackageManager.FEATURE_SCREEN_PORTRAIT, PackageManager.FEATURE_SCREEN_LANDSCAPE, PackageManager.FEATURE_AUDIO_OUTPUT, PackageManager.FEATURE_APP_WIDGETS));
+                PackageManager.FEATURE_SCREEN_PORTRAIT, PackageManager.FEATURE_SCREEN_LANDSCAPE, PackageManager.FEATURE_AUDIO_OUTPUT, PackageManager.FEATURE_APP_WIDGETS,
+                PackageManager.FEATURE_WEBVIEW));
     }
 
     private static Map<String, String> firstSettings() {
@@ -213,6 +221,10 @@ public class Main {
         s.put("global/animator_duration_scale", "1.0");
         s.put("secure/user_setup_complete", "1");
         s.put("secure/android_id", Long.toHexString(new java.security.SecureRandom().nextLong() | 1L << 63));
+        if (InputMethods.on()) {
+            s.put("secure/default_input_method", InputMethods.ID);
+            s.put("secure/enabled_input_methods", InputMethods.ID);
+        }
         return s;
     }
 
@@ -328,6 +340,8 @@ public class Main {
         services.put("connectivity", Connectivity.get().service);
         services.put("location", LocationService.get().service);
         services.put("batteryproperties", BatteryService.service);
+        services.put("webviewupdate", new WebViewUpdate().service);
+        services.put("input_method", InputMethods.get().service);
         Quiet.add(services);
         Keystore.add(services, keys);
         Map<String, IBinder> cache = new HashMap<>();

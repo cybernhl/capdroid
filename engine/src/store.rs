@@ -77,6 +77,27 @@ impl Instance {
         names
     }
 
+    /// Puts Gboard in this instance, once. Apps use it as the keyboard.
+    pub fn ensure_gboard(&self, apk: &Path) -> Result<(), String> {
+        if !self.app("com.google.android.inputmethod.latin").join("base.apk").is_file() {
+            self.install(apk).map_err(|(_, why)| why)?;
+        }
+        Ok(())
+    }
+
+    /// Puts the system's WebView in this instance, once. Apps load it from there.
+    pub fn ensure_webview(&self, apk: &Path) -> Result<(), String> {
+        if !self.app("com.android.webview").join("base.apk").is_file() {
+            self.install(apk).map_err(|(_, why)| why)?;
+        }
+        // The Chromium APK does not carry this one: a phone has it in /system, and WebView loads it by name.
+        let support = apk.with_file_name("libwebviewchromium_plat_support.so");
+        let into = self.app("com.android.webview").join("lib/arm64/libwebviewchromium_plat_support.so");
+        fs::create_dir_all(into.parent().unwrap()).map_err(|e| e.to_string())?;
+        fs::copy(&support, &into).map_err(|e| format!("{}: {e}", support.display()))?;
+        Ok(())
+    }
+
     /// Takes the instance for this process, and for the program that it becomes. None while it runs already.
     pub fn lock(&self) -> io::Result<Option<File>> {
         fs::create_dir_all(&self.path)?;

@@ -29,7 +29,7 @@ CHANGES = {"android_bitmap.cpp": [("""    AHardwareBuffer* buffer = bitmap->hard
 
 # library: (its files, the libraries it uses)
 LIBRARIES = {
-    "libandroid.so": (["frameworks/base/native/android/" + f for f in ("asset_manager.cpp", "looper.cpp", "trace.cpp", "configuration.cpp")],
+    "libandroid.so": (["frameworks/base/native/android/" + f for f in ("asset_manager.cpp", "looper.cpp", "trace.cpp", "configuration.cpp", "sharedmem.cpp")],
                       ["libandroid_runtime.so", "libandroidfw.so", "libbinder.so", "libutils.so", "libcutils.so", "libnativehelper.so", "libart.so"]),
     # what `bitmap.cpp` asks of the drawing library is not in the build of that one here, so it comes along
     "libjnigraphics.so": (["frameworks/base/native/graphics/jni/bitmap.cpp", "frameworks/base/libs/hwui/apex/android_bitmap.cpp"], ["libhwui.so", "libutils.so", "libcutils.so", "libart.so"]),

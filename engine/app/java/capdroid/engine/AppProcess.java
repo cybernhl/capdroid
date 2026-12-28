@@ -38,6 +38,13 @@ class AppProcess {
             if (ActivityTasks.get().activities().isEmpty() && ActiveServices.get().getServices(1).isEmpty()) {
                 System.exit(0);
             }
+            if (ActivityTasks.get().activities().isEmpty() && InputMethods.installed()) {
+                boolean onlyKeyboard = ActiveServices.get().getServices(8).stream()
+                        .allMatch(s -> InputMethods.PACKAGE.equals(s.service.getPackageName()));
+                if (onlyKeyboard) {
+                    System.exit(0);
+                }
+            }
             return false;
         }
     }

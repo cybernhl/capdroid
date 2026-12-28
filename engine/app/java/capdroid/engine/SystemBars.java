@@ -26,6 +26,10 @@ class SystemBars {
             source(state, 2, WindowInsets.Type.tappableElement(), below);
             source(state, 2, WindowInsets.Type.mandatorySystemGestures(), below);
         }
+        int ime = WindowManagerState.get().imeHeight();
+        if (ime > 0) {
+            source(state, 0, WindowInsets.Type.ime(), new Rect(0, all.bottom - ime, all.right, all.bottom));
+        }
         return state;
     }
 

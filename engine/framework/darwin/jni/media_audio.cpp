@@ -604,8 +604,29 @@ void registerOthers(JNIEnv* env) {
         NATIVE("native_getMaxChannelCount", "()I", (JNIEnv*, jclass) -> jint { return 8; }),
         NATIVE("native_getMaxSampleRate", "()I", (JNIEnv*, jclass) -> jint { return 192000; }),
         NATIVE("native_getMinSampleRate", "()I", (JNIEnv*, jclass) -> jint { return 4000; }),
+        // No audio policy service lists ports. The lists stay empty, and both generations match.
+        NATIVE("listAudioPorts", "(Ljava/util/ArrayList;[I)I", (JNIEnv* env, jclass, jobject, jintArray generation) -> jint {
+            if (generation != nullptr && env->GetArrayLength(generation) > 0) {
+                const jint one = 1;
+                env->SetIntArrayRegion(generation, 0, 1, &one);
+            }
+            return 0;
+        }),
+        NATIVE("listAudioPatches", "(Ljava/util/ArrayList;[I)I", (JNIEnv* env, jclass, jobject, jintArray generation) -> jint {
+            if (generation != nullptr && env->GetArrayLength(generation) > 0) {
+                const jint one = 1;
+                env->SetIntArrayRegion(generation, 0, 1, &one);
+            }
+            return 0;
+        }),
     };
     add(env, "android/media/AudioSystem", system);
+    // Port updates come from the audio service. This phone has none, so the listener is kept and never called.
+    static const JNINativeMethod ports[] = {
+        NATIVE("native_setup", "(Ljava/lang/Object;)V", (JNIEnv*, jobject, jobject) {}),
+        NATIVE("native_finalize", "()V", (JNIEnv*, jobject) {}),
+    };
+    add(env, "android/media/AudioPortEventHandler", ports);
     // Apps from before AudioAttributes name a stream. Which use a stream has is what Android's own table says.
     static const JNINativeMethod strategies[] = {
         NATIVE("native_list_audio_product_strategies", "(Ljava/util/ArrayList;)I", (JNIEnv*, jclass, jobject) -> jint { return 0; }),

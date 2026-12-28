@@ -5,7 +5,7 @@ use crate::mac::*;
 use crate::table;
 use std::borrow::Cow;
 use std::ffi::{CStr, CString};
-use std::sync::RwLock;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 extern "C" {
     #[link_name = "openat"]
@@ -279,7 +279,16 @@ unsafe extern "C" fn lstat(p: *const c_char, to: *mut Stat) -> c_int {
 pub unsafe extern "C" fn fstat(fd: c_int, to: *mut Stat) -> c_int {
     let mut m = MacStat::default();
     let r = mac_fstat(fd, &mut m);
-    give(r, &m, to)
+    let r = give(r, &m, to);
+    if r == 0 {
+        if let Some(held) = memfd_of(fd) {
+            let held = held.lock().unwrap();
+            if let Some(size) = held.size {
+                (*to).size = size;
+            }
+        }
+    }
+    r
 }
 
 unsafe extern "C" fn fstatat(dir: c_int, p: *const c_char, to: *mut Stat, flags: c_int) -> c_int {
@@ -681,7 +690,18 @@ on_paths! {
     do_fchown(fd: c_int, u: u32, g: u32) = fchown(fd, giver(u), taker(g));
     do_fchownat(dir: c_int, p: *const c_char, u: u32, g: u32, flags: c_int) = fchownat(at(dir), path(p).as_ptr(), giver(u), taker(g), if flags & 0x100 != 0 { 0x20 } else { 0 });
     do_truncate(p: *const c_char, length: i64) = truncate(path(p).as_ptr(), length);
-    do_ftruncate(fd: c_int, length: i64) = ftruncate(fd, length);
+    do_ftruncate(fd: c_int, length: i64) = {
+        match memfd_resize(fd, length) {
+            Err(e) => fail(e),
+            Ok(()) => {
+                let r = ftruncate(fd, length);
+                if r == 0 {
+                    memfd_sized(fd, length);
+                }
+                r
+            }
+        }
+    };
     do_fsync(fd: c_int) = fsync(fd);
     do_utime(p: *const c_char, times: *const c_void) = utime(path(p).as_ptr(), times);
     do_utimes(p: *const c_char, times: *const c_void) = utimes(path(p).as_ptr(), times);
@@ -694,14 +714,35 @@ on_paths! {
     };
     do_futimens(fd: c_int, times: *const [i64; 2]) = futimens(fd, mac_times(times).as_ref().map_or(std::ptr::null(), |t| t.as_ptr()));
     do_futimesat(dir: c_int, p: *const c_char, times: *const c_void) = if at(dir) == -2 { utimes(path(p).as_ptr(), times) } else { fail(errno::ENOSYS) };
-    do_dup(fd: c_int) = dup(fd);
-    do_dup2(from: c_int, to: c_int) = dup2(from, to);
-    do_dup3(from: c_int, to: c_int, flags: c_int) = capdroid_linux::sockets::dup3(from, to, flags);
+    do_dup(fd: c_int) = {
+        let to = dup(fd);
+        if to >= 0 {
+            super::sockets::fd_copied(fd, to);
+            fd_copied(fd, to);
+        }
+        to
+    };
+    do_dup2(from: c_int, to: c_int) = {
+        let got = dup2(from, to);
+        if got >= 0 {
+            super::sockets::fd_copied(from, got);
+            fd_copied(from, got);
+        }
+        got
+    };
+    do_dup3(from: c_int, to: c_int, flags: c_int) = {
+        let got = capdroid_linux::sockets::dup3(from, to, flags);
+        if got >= 0 {
+            super::sockets::fd_copied(from, got);
+            fd_copied(from, got);
+        }
+        got
+    };
     do_pipe(fds: *mut c_int) = pipe(fds);
     do_pipe2(fds: *mut c_int, flags: c_int) = capdroid_linux::sockets::pipe2(fds, flags);
     do_flock(fd: c_int, how: c_int) = flock(fd, how);
     do_lockf(fd: c_int, what: c_int, length: i64) = lockf(fd, what, length);
-    do_memfd_create(name: *const c_char, flags: c_uint) = capdroid_linux::files::memfd_create(name, flags);
+    do_memfd_create(name: *const c_char, flags: c_uint) = memfd(name, flags);
 }
 
 /// `UTIME_NOW` and `UTIME_OMIT` have other numbers.
@@ -822,6 +863,110 @@ unsafe extern "C" fn do_mktemp(template: *mut c_char) -> *mut c_char {
 
 // ---- descriptors
 
+/// A memory file. Seals belong to the file, so every descriptor of it shares them.
+pub struct Memfd {
+    seals: c_int,
+    /// The size that was asked for. macOS rounds a memory file up to its page.
+    size: Option<i64>,
+}
+
+fn memfds() -> &'static Mutex<std::collections::HashMap<c_int, Arc<Mutex<Memfd>>>> {
+    static ALL: OnceLock<Mutex<std::collections::HashMap<c_int, Arc<Mutex<Memfd>>>>> = OnceLock::new();
+    ALL.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+unsafe fn memfd(name: *const c_char, flags: c_uint) -> c_int {
+    // Linux refuses flags it does not know. Chromium probes memfd_create with every bit set and expects EINVAL.
+    if flags & !(1 | 2 | 4 | 8 | 0x10) != 0 {
+        return fail(errno::EINVAL);
+    }
+    let fd = capdroid_linux::files::memfd_create(name, flags);
+    if fd >= 0 {
+        // Without MFD_ALLOW_SEALING the file is sealed against further seals from the start.
+        let seals = if flags & 2 != 0 { 0 } else { 1 };
+        memfds().lock().unwrap().insert(fd, Arc::new(Mutex::new(Memfd { seals, size: None })));
+    }
+    fd
+}
+
+fn memfd_of(fd: c_int) -> Option<Arc<Mutex<Memfd>>> {
+    memfds().lock().unwrap().get(&fd).cloned()
+}
+
+/// The memory file behind a descriptor, so a socket can hand the same file to another descriptor.
+pub fn memfd_share(fd: c_int) -> Option<Arc<Mutex<Memfd>>> {
+    memfd_of(fd)
+}
+
+/// A descriptor that arrived over a socket names the memory file that was sent.
+pub fn memfd_adopt(fd: c_int, held: Arc<Mutex<Memfd>>) {
+    memfds().lock().unwrap().insert(fd, held);
+}
+
+/// A descriptor was copied onto another. The one that was there is closed first.
+pub fn fd_copied(from: c_int, to: c_int) {
+    if from == to || to < 0 {
+        return;
+    }
+    let mut all = memfds().lock().unwrap();
+    match all.get(&from).cloned() {
+        Some(m) => {
+            all.insert(to, m);
+        }
+        None => {
+            all.remove(&to);
+        }
+    }
+}
+
+pub fn fd_closed(fd: c_int) {
+    memfds().lock().unwrap().remove(&fd);
+}
+
+fn memfd_seals(fd: c_int) -> c_int {
+    match memfd_of(fd) {
+        Some(m) => m.lock().unwrap().seals,
+        None => fail(errno::EINVAL),
+    }
+}
+
+fn memfd_add_seals(fd: c_int, add: c_int) -> c_int {
+    const KNOWN: c_int = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20;
+    let Some(m) = memfd_of(fd) else { return fail(errno::EINVAL) };
+    if add & !KNOWN != 0 {
+        return fail(errno::EINVAL);
+    }
+    let mut m = m.lock().unwrap();
+    if m.seals & 1 != 0 {
+        return fail(errno::EPERM);
+    }
+    m.seals |= add;
+    0
+}
+
+/// A write, or a new mapping that can be written, is refused once the file is sealed against writing.
+pub fn memfd_write_sealed(fd: c_int) -> bool {
+    memfd_of(fd).is_some_and(|m| m.lock().unwrap().seals & (0x8 | 0x10) != 0)
+}
+
+fn memfd_sized(fd: c_int, length: i64) {
+    if let Some(m) = memfd_of(fd) {
+        m.lock().unwrap().size = Some(length);
+    }
+}
+
+fn memfd_resize(fd: c_int, length: i64) -> Result<(), c_int> {
+    let Some(m) = memfd_of(fd) else { return Ok(()) };
+    let held = m.lock().unwrap();
+    let now = held.size.unwrap_or(0);
+    let seals = held.seals;
+    drop(held);
+    if length > now && seals & 0x4 != 0 || length < now && seals & 0x2 != 0 {
+        return Err(errno::EPERM);
+    }
+    Ok(())
+}
+
 /// Linux's `struct flock`.
 #[repr(C)]
 struct Lock {
@@ -858,7 +1003,17 @@ pub unsafe extern "C" fn fcntl(fd: c_int, what: c_int, argument: usize) -> c_int
         r
     };
     match what {
-        0..=2 => sys(mac_fcntl(fd, what, argument)),
+        0 | 1030 => {
+            let to = sys(mac_fcntl(fd, if what == 0 { 0 } else { 67 }, argument));
+            if to >= 0 {
+                super::sockets::fd_copied(fd, to);
+                fd_copied(fd, to);
+            }
+            to
+        }
+        1033 => memfd_add_seals(fd, argument as c_int),
+        1034 => memfd_seals(fd),
+        1 | 2 => sys(mac_fcntl(fd, what, argument)),
         3 => {
             let flags = sys(mac_fcntl(fd, 3));
             if flags < 0 {
@@ -873,7 +1028,6 @@ pub unsafe extern "C" fn fcntl(fd: c_int, what: c_int, argument: usize) -> c_int
         7 | 38 => lock(9),
         8 => sys(mac_fcntl(fd, 6, argument)),
         9 => sys(mac_fcntl(fd, 5)),
-        1030 => sys(mac_fcntl(fd, 67, argument)),
         _ => fail(errno::EINVAL),
     }
 }
@@ -905,12 +1059,18 @@ pub unsafe extern "C" fn pread(fd: c_int, to: *mut c_void, n: usize, from: i64) 
     sys(mac_pread(fd, to, n, from))
 }
 pub unsafe extern "C" fn pwrite(fd: c_int, from: *const c_void, n: usize, to: i64) -> isize {
+    if memfd_write_sealed(fd) {
+        return fail(errno::EPERM);
+    }
     sys(mac_pwrite(fd, from, n, to))
 }
 unsafe extern "C" fn do_preadv(fd: c_int, parts: *const c_void, n: c_int, from: i64) -> isize {
     sys(preadv(fd, parts, n, from))
 }
 unsafe extern "C" fn do_pwritev(fd: c_int, parts: *const c_void, n: c_int, to: i64) -> isize {
+    if memfd_write_sealed(fd) {
+        return fail(errno::EPERM);
+    }
     sys(pwritev(fd, parts, n, to))
 }
 unsafe extern "C" fn do_readv(fd: c_int, parts: *const [usize; 2], n: c_int) -> isize {
@@ -922,6 +1082,9 @@ unsafe extern "C" fn do_readv(fd: c_int, parts: *const [usize; 2], n: c_int) -> 
 unsafe extern "C" fn do_writev(fd: c_int, parts: *const [usize; 2], n: c_int) -> isize {
     if events::is_special(fd) && n > 0 {
         return events::write(fd, (*parts)[0] as _, (*parts)[1]);
+    }
+    if memfd_write_sealed(fd) {
+        return fail(errno::EPERM);
     }
     sys(writev(fd, parts.cast(), n))
 }

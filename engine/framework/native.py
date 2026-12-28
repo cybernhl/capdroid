@@ -282,6 +282,8 @@ def hwui():
     for module in ("libhwui_defaults", "android_graphics_apex", "android_graphics_jni"):
         names += blueprint.sources(module, os=host)
     files = [HWUI / f for f in dict.fromkeys(names) if f.endswith(".cpp") and f not in ("apex/LayoutlibLoader.cpp", "platform/host/Readback.cpp")]
+    # The host stub of the WebView functors draws nothing. WebView needs the ones that call Chromium.
+    files = [HWUI / "WebViewFunctorManager.cpp" if f.name == "WebViewFunctorManager.cpp" else f for f in files]
     # TextureView and PixelCopy, which the host build leaves out
     files += [HWUI / "pipeline/skia/LayerDrawable.cpp", HWUI / "jni/android_graphics_TextureLayer.cpp", *sorted((HERE / "darwin/hwui").glob("*.cpp"))]
     files = list(dict.fromkeys(files))
@@ -342,9 +344,18 @@ def runtime(made):
     ) + etc + libinput(made) + fmt
 
 
+def plat_support():
+    """The platform half of WebView: functors into hwui, and the buffers Chromium draws into. A phone keeps this library in /system."""
+    folder = BASE / "native/webview/plat_support"
+    names = ("draw_functor.cpp", "draw_gl_functor.cpp", "functor_utils.cpp", "jni_entry_point.cpp", "graphics_utils.cpp", "graphic_buffer_impl.cpp")
+    return with_flags([folder / n for n in names], "-Wno-unused-parameter",
+                      *inc(*HWUI_INCLUDES, "frameworks/base/native/webview/plat_support", "frameworks/base/core/jni"))
+
+
 def app():
     """The engine's own part: surfaces, which end in the scene of crates/surface."""
-    return with_flags(sorted((HERE.parent / "app/native").glob("*.cpp")), *inc(*HWUI_INCLUDES, "frameworks/base/libs/hostgraphics", "frameworks/base/core/jni"), "-idirafter", str(NATIVE / "include"))
+    files = [f for f in sorted((HERE.parent / "app/native").glob("*.cpp")) if f.name != "webview_loader.cpp"]
+    return with_flags(files, *inc(*HWUI_INCLUDES, "frameworks/base/libs/hostgraphics", "frameworks/base/core/jni"), "-idirafter", str(NATIVE / "include"))
 
 
 def javacrypto():
@@ -368,7 +379,9 @@ def libraries(made):
             "libandroid_runtime.so": (runtime(made), ["libhwui.so", "libsqlite.so", "libbinder.so", "libandroidfw.so", "libutils.so",
                                                       "libcutils.so", "libicu.so", "libnativehelper.so", "libangle.so"]),
             "libjavacrypto.so": (javacrypto(), ["libcrypto.so", "libnativehelper.so"]),
-            "libcapdroid_app.so": (app(), ["libandroid_runtime.so", "libhwui.so", "libutils.so", "libcutils.so", "libnativehelper.so"])}
+            "libcapdroid_app.so": (app(), ["libandroid_runtime.so", "libhwui.so", "libutils.so", "libcutils.so", "libnativehelper.so"]),
+            "libwebviewchromium_loader.so": (with_flags([HERE.parent / "app/native/webview_loader.cpp"]), ["libnativehelper.so"]),
+            "libwebviewchromium_plat_support.so": (plat_support(), ["libhwui.so", "libandroid_runtime.so", "libutils.so", "libcutils.so", "libnativehelper.so"])}
 
 
 def third_party_png():

@@ -92,6 +92,16 @@ def main():
         (HOME / "system").unlink()
     for name in ("etc", "fonts"):
         link(HOME / "system" / name, OUT.parent / "run/system" / name)
+    # Conscrypt reads these when /apex/com.android.conscrypt/cacerts is absent. They are the public AOSP roots.
+    certs = SRC / "external/conscrypt/apex/ca-certificates/files"
+    if not certs.is_dir():
+        raise SystemExit(f"build.py: AOSP CA certificates are missing at {certs}")
+    dest = OUT.parent / "run/system/etc/security/cacerts"
+    dest.mkdir(parents=True, exist_ok=True)
+    for file in certs.glob("*.0"):
+        target = dest / file.name
+        if not target.exists() or target.stat().st_mtime < file.stat().st_mtime:
+            shutil.copy(file, target)
     for name, ending in (("keychars", "kcm"), ("keylayout", "kl")):
         for file in (OUT.parent / "src/frameworks/base/data/keyboards").glob(f"*.{ending}"):
             link(HOME / "system/usr" / name / file.name, file)
@@ -103,6 +113,17 @@ def main():
     (HOME / "lib").mkdir(exist_ok=True)
     empty_libraries()
     replace(OUT / "cargo/release/libpaths.dylib", HOME / "lib/libpaths.dylib")
+    webview = OUT.parent / "webview/webview.apk"
+    if webview.is_file():
+        (HOME / "webview").mkdir(exist_ok=True)
+        replace(webview, HOME / "webview/webview.apk")
+        support = OUT / "libwebviewchromium_plat_support.so"
+        if support.is_file():
+            replace(support, HOME / "webview/libwebviewchromium_plat_support.so")
+    gboard = OUT.parent / "gboard/gboard.apk"
+    if gboard.is_file():
+        (HOME / "gboard").mkdir(exist_ok=True)
+        replace(gboard, HOME / "gboard/gboard.apk")
     engine_jar()
     if "--no-boot" not in sys.argv:
         boot_image()

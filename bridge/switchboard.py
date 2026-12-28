@@ -168,7 +168,7 @@ class Switchboard:
                 return self.installer.remove(wish["remove"])
             except Exception as e:  # it was running elsewhere, for example
                 raise Refused(str(e))
-        if wish.keys() & {"permit", "settings", "set", "fingerprint", "stop", "clear", "sizes"}:   # see settings.py
+        if wish.keys() & {"permit", "settings", "set", "fingerprint", "gboard", "stop", "clear", "sizes"}:   # see settings.py
             try:
                 return self.settle(wish)
             except Exception as e:

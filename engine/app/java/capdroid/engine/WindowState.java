@@ -27,6 +27,7 @@ class WindowState {
     int touchableInsets;                        // what is touchable: ViewTreeObserver.InternalInsetsInfo
     final Region touchableRegion = new Region();
     final Rect touchableEdges = new Rect();
+    final Rect contentInsets = new Rect(), visibleInsets = new Rect();
     SurfaceControl surface, dim;
     InputChannel channel;
 

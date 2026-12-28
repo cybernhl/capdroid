@@ -79,7 +79,7 @@ check "a push outside is refused" "cannot create|failed|error" a push "$B/file" 
 check "am start" "Status: ok" a shell am start -W -n $APP/.First
 check "pidof" "^[0-9]+$" a shell pidof $APP
 check "ps" "$APP" a shell ps -A
-check "uiautomator is not here" "not found" a shell uiautomator dump
+check "uiautomator dump" "UI hierchary dumped to:" a shell uiautomator dump
 check "dumpsys" "$APP" a shell dumpsys activity activities
 check "am start of another screen" "Starting: Intent" a shell am start -n $APP/.Second
 check "  which is then on top" "Hist #1: .*Second" a shell dumpsys activity activities

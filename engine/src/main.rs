@@ -235,9 +235,23 @@ fn run(args: &[&str]) -> Done {
     }
 
     let home = home()?;
+    let webview = home.join("webview/webview.apk");
+    if webview.is_file() {
+        instance.ensure_webview(&webview)?;
+    }
+    let gboard = home.join("gboard/gboard.apk");
+    if gboard.is_file() {
+        instance.ensure_gboard(&gboard)?;
+    }
+    let kept = instance.path.join("profile.json");
     let mut device = PathBuf::from(look);
-    if !device.is_file() {
-        device = instance.path.join("profile.json");
+    if device.is_file() {
+        if device != kept {
+            fs::copy(&device, &kept).map_err(text)?;
+        }
+        device = kept;
+    } else {
+        device = kept;
         fs::write(&device, profile(look).ok_or_else(|| format!("there is no profile {look}"))?).map_err(text)?;
     }
     for folder in ["data/system", "data/data", "data/user_de/0", "sdcard", "data/dalvik-cache/arm64", "tmp"] {

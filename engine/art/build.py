@@ -260,6 +260,7 @@ def main():
     targets = sys.argv[3:] or list(wanted)
     failed = 0
     log = open(OUT / "errors.txt", "w")
+    built = {}
     for name in targets:
         objs, bad = [], []
         with concurrent.futures.ThreadPoolExecutor(JOBS) as pool:
@@ -272,6 +273,9 @@ def main():
         if bad:
             failed = 1
             continue
+        built[name] = objs
+    # Link after every library is compiled: dex2oat and hiddenapi need libcrypto, which is compiled later in this list
+    for name, objs in built.items():
         needs = [str(OUT / l) for l in NEEDS.get(name, [])]
         how = ["-dynamiclib", "-install_name", f"@rpath/{name}"] if name.endswith((".so", ".dylib")) else []
         run = subprocess.run(["clang++", "-arch", "arm64", "-mmacosx-version-min=14.4", *how, "-Wl,-rpath,@loader_path", "-Wl,-dead_strip_dylibs",

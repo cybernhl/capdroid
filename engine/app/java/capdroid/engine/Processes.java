@@ -208,7 +208,7 @@ class Processes {
             }
         }
         ProviderInfo info = InstalledPackages.current().provider(authority, 0);
-        if (info == null || !info.packageName.equals(AppRunner.app)) {
+        if (info == null || !info.packageName.equals(AppRunner.app) && !info.packageName.equals(InputMethods.PACKAGE)) {
             return null;
         }
         // The app's own provider that is not up yet: Android lets the process make it itself

@@ -136,6 +136,29 @@ int test(void) {
   CHECK(getpagesize() == 16384 && sysconf(_SC_PAGESIZE) == 16384 && sysconf(_SC_CLK_TCK) == 100 && getauxval(AT_PAGESZ) == 16384 && (getauxval(AT_HWCAP) & 2));
   CHECK(getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur > 10 && getrlimit(RLIMIT_STACK, &rl) == 0 && getrusage(RUSAGE_SELF, &ru) == 0 && ru.ru_maxrss > 100 && ru.ru_maxrss < 1 << 24);
   CHECK(__system_property_get("ro.build.version.sdk", b) == 2 && !strcmp(b, "37") && __system_property_get("no.such", b) == 0);
+  CHECK(__system_property_get("ro.vendor.api_level", b) == 6 && !strcmp(b, "202604"));
+  extern int memfd_create(const char*, unsigned);
+  int mem = memfd_create("page", 1 | 2); /* MFD_CLOEXEC | MFD_ALLOW_SEALING */
+  CHECK(mem >= 0 && ftruncate(mem, 4096) == 0 && fcntl(mem, 1034) == 0);
+  CHECK(fcntl(mem, 1033, 2 | 4) == 0 && (fcntl(mem, 1034) & (2 | 4)) == (2 | 4));
+  errno = 0;
+  CHECK(ftruncate(mem, 8192) == -1 && errno == EPERM);
+  int copy = dup(mem);
+  CHECK(copy >= 0 && fcntl(copy, 1034) == fcntl(mem, 1034) && close(copy) == 0);
+  CHECK(fcntl(mem, 1033, 0x10) == 0);
+  errno = 0;
+  CHECK(write(mem, "x", 1) == -1 && errno == EPERM && mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mem, 0) == MAP_FAILED && errno == EPERM);
+  CHECK(close(mem) == 0);
+  errno = 0;
+  CHECK(memfd_create("bad", ~0u) == -1 && errno == EINVAL);
+  mem = memfd_create("map", 1 | 2);
+  CHECK(mem >= 0 && ftruncate(mem, 4096) == 0);
+  struct stat ms;
+  CHECK(fstat(mem, &ms) == 0 && ms.st_size == 4096);
+  char* mapped = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mem, 0);
+  CHECK(mapped != MAP_FAILED);
+  mapped[0] = 'Z';
+  CHECK(mapped[0] == 'Z' && munmap(mapped, 4096) == 0 && close(mem) == 0);
   CHECK(__system_property_find("ro.product.cpu.abi") && !__system_property_find("no.such"));
 
   unlink("/data/t/b.txt"), unlink("/data/t/link"), rmdir("/data/t/sub");

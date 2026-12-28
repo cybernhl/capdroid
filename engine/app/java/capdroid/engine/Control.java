@@ -14,6 +14,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewRootImpl;
+import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.widget.TextView;
@@ -138,7 +139,7 @@ class Control extends Thread {
 
     private byte[] answer(String line) throws Exception {
         if (line.equals("screenshot")) {
-            return SurfaceFlinger.png();
+            return screenshot();
         }
         return words(line.startsWith("input ") ? line.substring(6) : line).getBytes(StandardCharsets.UTF_8);
     }
@@ -150,10 +151,8 @@ class Control extends Thread {
         return switch (w[0]) {
             case "ping" -> "pong";
             case "windows" -> onMain(() -> windows(false));
-            case "dump-views" -> {
-                calm();
-                yield onMain(() -> windows(true));
-            }
+            case "dump-views" -> dump();
+            case "uiautomator" -> xml(dump(), rest);
             case "news" -> Main.news.take();
             case "quit" -> {
                 Quit.request("quit");
@@ -350,6 +349,239 @@ class Control extends Thread {
 
     // ---- what is on the screen ---------------------------------------------------------------------------------------------------
 
+    /** The view tree. Chromium builds a page's tree only while accessibility is on, as it is while Android's uiautomator runs. */
+    private String dump() throws Exception {
+        calm();
+        boolean switched = false;
+        try {
+            for (int i = 0; ; i++) {
+                String json = onMain(() -> windows(true));
+                if (!unread(json) || i == 12) {
+                    return json;
+                }
+                if (!switched) {
+                    switched = "yes".equals(onMain(() -> accessibility(true) ? "yes" : ""));
+                }
+                Thread.sleep(150);
+            }
+        } finally {
+            if (switched) {
+                onMain(() -> {
+                    accessibility(false);
+                    return "";
+                });
+            }
+        }
+    }
+
+    /** Says to this app that accessibility is on or off. False if it was so already. */
+    private static boolean accessibility(boolean on) throws Exception {
+        AccessibilityManager it = AppProcess.context().getSystemService(AccessibilityManager.class);
+        if (it == null || it.isEnabled() == on) {
+            return false;
+        }
+        java.lang.reflect.Field lock = AccessibilityManager.class.getDeclaredField("mLock");
+        lock.setAccessible(true);
+        synchronized (lock.get(it)) {
+            java.lang.reflect.Method set = AccessibilityManager.class.getDeclaredMethod("setStateLocked", int.class);
+            set.setAccessible(true);
+            set.invoke(it, on ? AccessibilityManager.STATE_FLAG_ACCESSIBILITY_ENABLED : 0);
+        }
+        return true;
+    }
+
+    /** Whether a web page on screen still has no tree of its own. */
+    private static boolean unread(String json) throws JSONException {
+        return unread(new JSONObject(json));
+    }
+
+    private static boolean unread(Object node) throws JSONException {
+        if (node instanceof JSONObject o) {
+            if ("android.webkit.WebView".equals(o.optString("class")) && empty(o)) {
+                return true;
+            }
+            JSONArray names = o.names();
+            if (names != null) {
+                for (int i = 0; i < names.length(); i++) {
+                    if (unread(o.get(names.getString(i)))) {
+                        return true;
+                    }
+                }
+            }
+        } else if (node instanceof JSONArray a) {
+            for (int i = 0; i < a.length(); i++) {
+                if (unread(a.get(i))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether a web page's node has nothing inside but the frame for it. */
+    private static boolean empty(JSONObject node) {
+        JSONArray children = node.optJSONArray("children");
+        if (children == null || children.length() == 0) {
+            return true;
+        }
+        JSONArray page = children.optJSONObject(0) == null ? null : children.optJSONObject(0).optJSONArray("children");
+        return children.length() == 1 && (page == null || page.length() == 0);
+    }
+
+    private static String hidden(String text) {
+        return "\u2022".repeat(text.length());
+    }
+
+    /** A black PNG of the screen, for a window that must not be captured. Filter 0 so every pixel byte is zero. */
+    private static byte[] screenshot() throws Exception {
+        for (WindowState w : WindowManagerState.get().windows()) {
+            if (w.shown() && (w.attrs.flags & android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0) {
+                return black(Math.max(DeviceConfiguration.width, 1), Math.max(DeviceConfiguration.height, 1));
+            }
+        }
+        return SurfaceFlinger.png();
+    }
+
+    /** A PNG of one colour, with no row filters, as a phone gives for a secure window. */
+    private static byte[] black(int width, int height) throws Exception {
+        byte[] raw = new byte[(1 + width * 3) * height];
+        java.util.zip.Deflater zip = new java.util.zip.Deflater();
+        zip.setInput(raw);
+        zip.finish();
+        java.io.ByteArrayOutputStream packed = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[1 << 12];
+        while (!zip.finished()) {
+            packed.write(buf, 0, zip.deflate(buf));
+        }
+        zip.end();
+        java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+        png.write(new byte[] {(byte) 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a});
+        chunk(png, "IHDR", java.nio.ByteBuffer.allocate(13).putInt(width).putInt(height).put(new byte[] {8, 2, 0, 0, 0}).array());
+        chunk(png, "IDAT", packed.toByteArray());
+        chunk(png, "IEND", new byte[0]);
+        return png.toByteArray();
+    }
+
+    private static void chunk(java.io.ByteArrayOutputStream png, String kind, byte[] body) throws Exception {
+        byte[] name = kind.getBytes(StandardCharsets.US_ASCII);
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(name);
+        crc.update(body);
+        java.nio.ByteBuffer n = java.nio.ByteBuffer.allocate(4).putInt(body.length);
+        png.write(n.array());
+        png.write(name);
+        png.write(body);
+        png.write(java.nio.ByteBuffer.allocate(4).putInt((int) crc.getValue()).array());
+    }
+
+    /** Android's uiautomator dump of the window that has the focus, or of every window. */
+    private static String xml(String json, String flags) throws JSONException {
+        JSONObject tree = new JSONObject(json);
+        JSONArray windows = tree.getJSONArray("windows");
+        JSONObject active = windows.getJSONObject(windows.length() - 1);
+        for (int i = windows.length() - 1; i >= 0; i--) {
+            if (windows.getJSONObject(i).optBoolean("focused")) {
+                active = windows.getJSONObject(i);
+                break;
+            }
+        }
+        boolean compressed = flags.contains("--compressed");
+        String pack = AppProcess.context().getPackageName();
+        String hierarchy = "<hierarchy rotation=\"" + DeviceConfiguration.rotation + "\">";
+        if (!flags.contains("--windows")) {
+            return "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>" + hierarchy
+                    + node(active.getJSONObject("root"), 0, compressed, pack) + "</hierarchy>";
+        }
+        StringBuilder out = new StringBuilder("<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><displays><display id=\"0\">");
+        for (int i = windows.length() - 1, index = 0; i >= 0; i--) {
+            JSONObject w = windows.getJSONObject(i);
+            int type = w.optInt("type");
+            if (!w.has("root") || !w.optBoolean("shown")
+                    || type == android.view.WindowManager.LayoutParams.TYPE_INPUT_METHOD
+                    || type == android.view.WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG) {
+                continue;
+            }
+            JSONArray frame = w.getJSONArray("frame");
+            String bounds = "[" + frame.getInt(0) + "," + frame.getInt(1) + "][" + frame.getInt(2) + "," + frame.getInt(3) + "]";
+            out.append("<window index=\"").append(index)
+                    .append("\" title=\"").append(escape(w.optString("title")))
+                    .append("\" bounds=\"").append(bounds)
+                    .append("\" active=\"").append(w == active)
+                    .append("\" focused=\"").append(w.optBoolean("focused"))
+                    .append("\" type=\"").append(w.optInt("type"))
+                    .append("\" layer=\"").append(i)
+                    .append("\">").append(hierarchy)
+                    .append(node(w.getJSONObject("root"), 0, compressed, pack))
+                    .append("</hierarchy></window>");
+            index++;
+        }
+        return out.append("</display></displays>").toString();
+    }
+
+    private static String node(JSONObject it, int index, boolean compressed, String pack) throws JSONException {
+        JSONArray children = it.optJSONArray("children");
+        StringBuilder inside = new StringBuilder();
+        if (children != null) {
+            int n = 0;
+            for (int i = 0; i < children.length(); i++) {
+                JSONObject child = children.getJSONObject(i);
+                if (child.optBoolean("shown", true)) {
+                    inside.append(node(child, n++, compressed, pack));
+                }
+            }
+        }
+        if (compressed && !it.optBoolean("important", true) && inside.length() > 0 && it.optString("text").isEmpty()
+                && it.optString("desc").isEmpty() && !it.optBoolean("clickable")) {
+            return inside.toString();
+        }
+        JSONArray box = it.getJSONArray("bounds");
+        String bounds = "[" + box.getInt(0) + "," + box.getInt(1) + "][" + box.getInt(2) + "," + box.getInt(3) + "]";
+        String id = it.optString("resourceId");
+        if (id.isEmpty()) {
+            id = it.optString("id");
+        }
+        StringBuilder out = new StringBuilder("<node index=\"").append(index)
+                .append("\" text=\"").append(escape(it.optString("text")))
+                .append("\" resource-id=\"").append(escape(id))
+                .append("\" class=\"").append(escape(it.optString("class")))
+                .append("\" package=\"").append(escape(pack))
+                .append("\" content-desc=\"").append(escape(it.optString("desc")))
+                .append("\" checkable=\"").append(it.optBoolean("checkable"))
+                .append("\" checked=\"").append(it.optBoolean("checked"))
+                .append("\" clickable=\"").append(it.optBoolean("clickable"))
+                .append("\" enabled=\"").append(it.optBoolean("enabled", true))
+                .append("\" focusable=\"").append(it.optBoolean("focusable"))
+                .append("\" focused=\"").append(it.optBoolean("focused"))
+                .append("\" scrollable=\"").append(it.optBoolean("scrollable"))
+                .append("\" long-clickable=\"").append(it.optBoolean("long-clickable"))
+                .append("\" password=\"").append(it.optBoolean("password"))
+                .append("\" selected=\"").append(it.optBoolean("selected"))
+                .append("\" bounds=\"").append(bounds).append('"');
+        return inside.length() == 0 ? out.append(" />").toString() : out.append('>').append(inside).append("</node>").toString();
+    }
+
+    private static String escape(String text) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '&' -> out.append("&amp;");
+                case '<' -> out.append("&lt;");
+                case '>' -> out.append("&gt;");
+                case '"' -> out.append("&quot;");
+                case '\t' -> out.append("&#9;");
+                case '\n' -> out.append("&#10;");
+                case '\r' -> out.append("&#13;");
+                default -> {
+                    if (c >= 0x20 || c == '\t') {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        return out.toString();
+    }
+
     private String windows(boolean views) throws JSONException {
         JSONArray all = new JSONArray();
         WindowState focused = WindowManagerState.get().focused();
@@ -393,24 +625,36 @@ class Control extends Thread {
                 o.put("id", name);
             }
         }
+        AccessibilityNodeInfo info = v.createAccessibilityNodeInfo();
+        boolean secret = info != null && info.isPassword();
+        if (secret) {
+            o.put("password", true);
+        }
         if (v instanceof TextView t) {
-            o.put("text", t.getText().toString());
+            o.put("text", secret ? hidden(t.getText().toString()) : t.getText().toString());
             o.put("selection", new JSONArray().put(t.getSelectionStart()).put(t.getSelectionEnd()));
         }
         if (v.getContentDescription() != null) {
-            o.put("desc", v.getContentDescription().toString());
+            o.put("desc", secret ? hidden(v.getContentDescription().toString()) : v.getContentDescription().toString());
         }
         o.put("clickable", v.isClickable());
         o.put("focusable", v.isFocusable());
         o.put("enabled", v.isEnabled());
         o.put("focused", v.isFocused());
         o.put("hasFocus", v.hasFocus());
+        if (info != null) {
+            o.put("checkable", info.isCheckable()).put("checked", info.isChecked()).put("scrollable", info.isScrollable())
+                    .put("long-clickable", info.isLongClickable()).put("selected", info.isSelected())
+                    .put("important", info.isImportantForAccessibility());
+        } else {
+            o.put("important", v.isImportantForAccessibility());
+        }
         AccessibilityNodeProvider parts = v.getAccessibilityNodeProvider();
         AccessibilityNodeInfo whole = parts == null ? null : parts.createAccessibilityNodeInfo(AccessibilityNodeProvider.HOST_VIEW_ID);
         if (whole != null) {
             o.put("children", parts(parts, whole, 0));
         }
-        if (v instanceof ViewGroup g) {
+        if (v instanceof ViewGroup g && !(v instanceof android.webkit.WebView)) {
             JSONArray children = o.optJSONArray("children") == null ? new JSONArray() : o.getJSONArray("children");
             for (int i = 0; i < g.getChildCount(); i++) {
                 children.put(view(g.getChildAt(i), window));
@@ -431,13 +675,17 @@ class Control extends Thread {
             }
             Rect at = new Rect();
             info.getBoundsInScreen(at);
+            boolean secret = info.isPassword();
             JSONObject o = new JSONObject().put("virtual", true).put("virtualId", id).put("class", String.valueOf(info.getClassName())).put("bounds", bounds(at))
-                    .put("shown", info.isVisibleToUser()).put("clickable", info.isClickable()).put("enabled", info.isEnabled()).put("focused", info.isFocused());
+                    .put("shown", info.isVisibleToUser()).put("clickable", info.isClickable()).put("enabled", info.isEnabled()).put("focused", info.isFocused())
+                    .put("checkable", info.isCheckable()).put("checked", info.isChecked()).put("focusable", info.isFocusable())
+                    .put("scrollable", info.isScrollable()).put("long-clickable", info.isLongClickable()).put("selected", info.isSelected())
+                    .put("password", secret);
             if (info.getText() != null) {
-                o.put("text", info.getText().toString());
+                o.put("text", secret ? hidden(info.getText().toString()) : info.getText().toString());
             }
             if (info.getContentDescription() != null) {
-                o.put("desc", info.getContentDescription().toString());
+                o.put("desc", secret ? hidden(info.getContentDescription().toString()) : info.getContentDescription().toString());
             }
             all.put(o.put("children", parts(from, info, depth + 1)));
         }

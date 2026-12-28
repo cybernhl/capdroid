@@ -3,7 +3,9 @@ use super::errno::{self, fail, sys, to_linux};
 use super::{files, Table};
 use crate::mac::*;
 use crate::table;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock};
 
 extern "C" {
     #[link_name = "bind"]
@@ -34,6 +36,9 @@ extern "C" {
     fn shutdown(fd: c_int, how: c_int) -> c_int;
     fn select(n: c_int, read: *mut c_void, write: *mut c_void, error: *mut c_void, limit: *mut [i64; 2]) -> c_int;
     fn getpeereid(fd: c_int, user: *mut u32, group: *mut u32) -> c_int;
+    fn getpid() -> c_int;
+    fn getuid() -> u32;
+    fn getgid() -> u32;
     #[link_name = "getaddrinfo"]
     fn mac_getaddrinfo(node: *const c_char, service: *const c_char, hints: *const AddrInfo, result: *mut *mut AddrInfo) -> c_int;
     #[link_name = "freeaddrinfo"]
@@ -57,6 +62,96 @@ const UNIX: c_int = 1;
 const INET: c_int = 2;
 const INET6: c_int = 10;
 const MAC_INET6: c_int = 30;
+const DGRAM: c_int = 2;
+const SEQPACKET: c_int = 5;
+const TYPE_MASK: c_int = 0xf;
+/// Linux `SO_PASSCRED` and `SCM_CREDENTIALS`.
+const PASSCRED: c_int = 16;
+const CREDENTIALS: c_int = 2;
+
+/// What macOS does not keep for a socket the guest asked for.
+#[derive(Clone, Copy, Default)]
+struct Asked {
+    /// macOS has no `AF_UNIX` `SOCK_SEQPACKET`. A connected datagram socket keeps the message boundary Chromium's crash socket needs.
+    seqpacket: bool,
+    passcred: bool,
+}
+
+fn asked() -> &'static Mutex<HashMap<c_int, Asked>> {
+    static ASKED: OnceLock<Mutex<HashMap<c_int, Asked>>> = OnceLock::new();
+    ASKED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn unix_seqpacket(family: c_int, kind: c_int) -> bool {
+    family == UNIX && kind & TYPE_MASK == SEQPACKET
+}
+
+fn host_kind(family: c_int, kind: c_int) -> c_int {
+    if unix_seqpacket(family, kind) { kind & !TYPE_MASK | DGRAM } else { kind }
+}
+
+fn opened(fd: c_int, seqpacket: bool) {
+    let mut all = asked().lock().unwrap();
+    if seqpacket {
+        all.insert(fd, Asked { seqpacket: true, passcred: false });
+    } else {
+        all.remove(&fd);
+    }
+}
+
+fn state(fd: c_int) -> Asked {
+    asked().lock().unwrap().get(&fd).copied().unwrap_or_default()
+}
+
+fn peers() -> &'static Mutex<HashMap<c_int, c_int>> {
+    static ALL: OnceLock<Mutex<HashMap<c_int, c_int>>> = OnceLock::new();
+    ALL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+type Held = Arc<Mutex<super::files::Memfd>>;
+fn incoming() -> &'static Mutex<HashMap<c_int, Arc<Mutex<VecDeque<Option<Held>>>>>> {
+    static ALL: OnceLock<Mutex<HashMap<c_int, Arc<Mutex<VecDeque<Option<Held>>>>>>> = OnceLock::new();
+    ALL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// A descriptor the guest closed no longer carries what was asked of the socket.
+pub fn fd_closed(fd: c_int) {
+    asked().lock().unwrap().remove(&fd);
+    let peer = peers().lock().unwrap().remove(&fd);
+    if let Some(peer) = peer {
+        peers().lock().unwrap().remove(&peer);
+    }
+    incoming().lock().unwrap().remove(&fd);
+}
+
+/// `dup` and `fcntl(F_DUPFD)` give the new descriptor the same socket.
+pub fn fd_copied(from: c_int, to: c_int) {
+    if from == to || to < 0 {
+        return;
+    }
+    let mut all = asked().lock().unwrap();
+    match all.get(&from).copied() {
+        Some(s) => {
+            all.insert(to, s);
+        }
+        None => {
+            all.remove(&to);
+        }
+    }
+    drop(all);
+    let peer = peers().lock().unwrap().get(&from).copied();
+    if let Some(peer) = peer {
+        peers().lock().unwrap().insert(to, peer);
+    } else {
+        peers().lock().unwrap().remove(&to);
+    }
+    let queue = incoming().lock().unwrap().get(&from).cloned();
+    if let Some(queue) = queue {
+        incoming().lock().unwrap().insert(to, queue);
+    } else {
+        incoming().lock().unwrap().remove(&to);
+    }
+}
 
 fn mac_family(linux: c_int) -> Option<c_int> {
     match linux {
@@ -131,14 +226,34 @@ unsafe fn receive<T: errno::Returned>(to: *mut u8, room: *mut u32, f: impl FnOnc
 
 unsafe extern "C" fn socket(family: c_int, kind: c_int, protocol: c_int) -> c_int {
     match mac_family(family) {
-        Some(f) => sys(capdroid_linux::sockets::capdroid_socket(f, kind, protocol)),
+        Some(f) => {
+            let seq = unix_seqpacket(family, kind);
+            let fd = sys(capdroid_linux::sockets::capdroid_socket(f, host_kind(family, kind), protocol));
+            if fd >= 0 {
+                opened(fd, seq);
+            }
+            fd
+        }
         None => fail(errno::EAFNOSUPPORT),
     }
 }
 
 unsafe extern "C" fn socketpair(family: c_int, kind: c_int, protocol: c_int, fds: *mut c_int) -> c_int {
     match mac_family(family) {
-        Some(f) => sys(capdroid_linux::sockets::capdroid_socketpair(f, kind, protocol, fds)),
+        Some(f) => {
+            let seq = unix_seqpacket(family, kind);
+            let made = sys(capdroid_linux::sockets::capdroid_socketpair(f, host_kind(family, kind), protocol, fds));
+            if made == 0 {
+                opened(*fds, seq);
+                opened(*fds.add(1), seq);
+                let (a, b) = (*fds, *fds.add(1));
+                peers().lock().unwrap().insert(a, b);
+                peers().lock().unwrap().insert(b, a);
+                incoming().lock().unwrap().insert(a, Arc::new(Mutex::new(VecDeque::new())));
+                incoming().lock().unwrap().insert(b, Arc::new(Mutex::new(VecDeque::new())));
+            }
+            made
+        }
         None => fail(errno::EAFNOSUPPORT),
     }
 }
@@ -158,11 +273,19 @@ unsafe extern "C" fn connect(fd: c_int, address: *const u8, length: u32) -> c_in
 }
 
 unsafe extern "C" fn accept(fd: c_int, to: *mut u8, room: *mut u32) -> c_int {
-    receive(to, room, |a, n| mac_accept(fd, a, n))
+    let got = receive(to, room, |a, n| mac_accept(fd, a, n));
+    if got >= 0 {
+        opened(got, state(fd).seqpacket);
+    }
+    got
 }
 
 unsafe extern "C" fn accept4(fd: c_int, to: *mut u8, room: *mut u32, flags: c_int) -> c_int {
-    receive(to, room, |a, n| capdroid_linux::sockets::accept4(fd, a.cast(), n, flags))
+    let got = receive(to, room, |a, n| capdroid_linux::sockets::accept4(fd, a.cast(), n, flags));
+    if got >= 0 {
+        opened(got, state(fd).seqpacket);
+    }
+    got
 }
 
 unsafe extern "C" fn getsockname(fd: c_int, to: *mut u8, room: *mut u32) -> c_int {
@@ -240,6 +363,7 @@ unsafe extern "C" fn sendmsg(fd: c_int, m: *const Message, flags: c_int) -> isiz
     let m = &*m;
     // macOS's headers are 12 bytes and its records begin at multiples of 4
     let mut control: Vec<u32> = vec![];
+    let mut passed: Vec<c_int> = vec![];
     let mut at = 0;
     while !m.control.is_null() && at + 16 <= m.control_length {
         let record = m.control.add(at);
@@ -253,6 +377,7 @@ unsafe extern "C" fn sendmsg(fd: c_int, m: *const Message, flags: c_int) -> isiz
         let n = (length - 16) / 4;
         control.extend([12 + 4 * n as u32, 0xffff, 1]);
         control.extend_from_slice(std::slice::from_raw_parts(record.add(16) as *const u32, n));
+        passed.extend(std::slice::from_raw_parts(record.add(16) as *const c_int, n));
         at += length.next_multiple_of(8);
     }
     let mut mac = MacMessage {
@@ -268,7 +393,19 @@ unsafe extern "C" fn sendmsg(fd: c_int, m: *const Message, flags: c_int) -> isiz
         };
         (mac.name, mac.name_length) = (address.bytes.as_mut_ptr(), address.length);
     }
-    sys(mac_sendmsg(fd, &mac, mac_message(flags)))
+    let sent = sys(mac_sendmsg(fd, &mac, mac_message(flags)));
+    // The other end of the pair gets a new descriptor for the same memory file. macOS does not say which file that is.
+    if sent >= 0 && !passed.is_empty() {
+        if let Some(peer) = peers().lock().unwrap().get(&fd).copied() {
+            if let Some(queue) = incoming().lock().unwrap().get(&peer).cloned() {
+                let mut queue = queue.lock().unwrap();
+                for one in passed {
+                    queue.push_back(files::memfd_share(one));
+                }
+            }
+        }
+    }
+    sent
 }
 
 unsafe extern "C" fn recvmsg(fd: c_int, m: *mut Message, flags: c_int) -> isize {
@@ -305,6 +442,14 @@ unsafe extern "C" fn recvmsg(fd: c_int, m: *mut Message, flags: c_int) -> isize 
                 *(record as *mut usize) = size;
                 *(record.add(8) as *mut [c_int; 2]) = [1, 1];
                 std::ptr::copy_nonoverlapping(fds.as_ptr(), record.add(16) as *mut u32, n);
+                if let Some(queue) = incoming().lock().unwrap().get(&fd).cloned() {
+                    let mut queue = queue.lock().unwrap();
+                    for &one in fds {
+                        if let Some(Some(held)) = queue.pop_front() {
+                            files::memfd_adopt(one as c_int, held);
+                        }
+                    }
+                }
                 used += size.next_multiple_of(8).min(m.control_length - used);
             } else {
                 fds.iter().for_each(|&f| {
@@ -320,8 +465,53 @@ unsafe extern "C" fn recvmsg(fd: c_int, m: *mut Message, flags: c_int) -> isize 
         }
         at += length.div_ceil(4);
     }
+    if state(fd).passcred {
+        used = credentials(fd, m, used);
+    }
     m.control_length = used;
     r
+}
+
+/// Linux delivers `SCM_CREDENTIALS` on a socket that asked for `SO_PASSCRED`.
+unsafe fn credentials(fd: c_int, m: &mut Message, used: usize) -> usize {
+    let mut pid = 0u32;
+    let mut size = 4u32;
+    if mac_getsockopt(fd, 0, 2, (&mut pid as *mut u32).cast(), &mut size) != 0 {
+        return used;
+    }
+    // macOS answers LOCAL_PEERCRED on a stream socket, not on the datagram socket that stands in for SOCK_SEQPACKET.
+    let (uid, gid) = if pid as c_int == getpid() {
+        (getuid(), getgid())
+    } else {
+        #[repr(C)]
+        struct Peer {
+            version: u32,
+            uid: u32,
+            groups: i16,
+            ids: [u32; 16],
+        }
+        let mut peer = Peer { version: 0, uid: 0, groups: 0, ids: [0; 16] };
+        size = std::mem::size_of::<Peer>() as u32;
+        if mac_getsockopt(fd, 0, 1, (&mut peer as *mut Peer).cast(), &mut size) == 0 {
+            (peer.uid, peer.ids[0])
+        } else {
+            (getuid(), getgid())
+        }
+    };
+    let record = 16 + 12;
+    let room = used.next_multiple_of(8);
+    if m.control.is_null() || room + record > m.control_length {
+        m.flags |= 8;
+        return used;
+    }
+    let at = m.control.add(room);
+    *(at as *mut usize) = record;
+    *(at.add(8) as *mut c_int) = 1;
+    *(at.add(12) as *mut c_int) = CREDENTIALS;
+    *(at.add(16) as *mut u32) = pid;
+    *(at.add(20) as *mut u32) = uid;
+    *(at.add(24) as *mut u32) = gid;
+    room + record
 }
 
 /// The next record after `record` in Linux's layout.
@@ -383,6 +573,15 @@ fn option(level: c_int, name: c_int) -> Option<(c_int, c_int)> {
 }
 
 unsafe extern "C" fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, length: u32) -> c_int {
+    if level == 1 && name == PASSCRED {
+        if value.is_null() || length < 4 {
+            return fail(errno::EINVAL);
+        }
+        let on = *(value as *const c_int) != 0;
+        let mut all = asked().lock().unwrap();
+        all.entry(fd).or_default().passcred = on;
+        return 0;
+    }
     match option(level, name) {
         Some((l, n)) => sys(mac_setsockopt(fd, l, n, value, length)),
         None => fail(errno::ENOPROTOOPT),
@@ -400,10 +599,19 @@ unsafe extern "C" fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mu
         *length = 12;
         return r;
     }
+    if level == 1 && name == PASSCRED {
+        if value.is_null() || *length < 4 {
+            return fail(errno::EINVAL);
+        }
+        *(value as *mut c_int) = state(fd).passcred as c_int;
+        *length = 4;
+        return 0;
+    }
     let Some((l, n)) = option(level, name) else { return fail(errno::ENOPROTOOPT) };
     let r = sys(mac_getsockopt(fd, l, n, value, length));
     if r == 0 && level == 1 {
         match name {
+            3 if state(fd).seqpacket && *length >= 4 => *(value as *mut c_int) = SEQPACKET,
             4 => *(value as *mut c_int) = to_linux(*(value as *mut c_int)),
             // the upper half of macOS's microseconds is not set
             20 | 21 if *length >= 16 => *(value.byte_add(12) as *mut u32) = 0,

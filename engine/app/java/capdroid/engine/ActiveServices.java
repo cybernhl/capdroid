@@ -72,7 +72,7 @@ class ActiveServices {
 
     private static ServiceInfo find(Intent intent, String type) {
         for (InstalledPackages.Match m : InstalledPackages.current().find("service", intent, type, 0)) {
-            if (m.app().name().equals(AppRunner.app)) {
+            if (m.app().name().equals(AppRunner.app) || InputMethods.PACKAGE.equals(m.app().name()) && InputMethods.SERVICE.equals(m.info().name)) {
                 return (ServiceInfo) m.info();
             }
         }

@@ -14,6 +14,7 @@
 #include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/timerfd.h>
+#include <sys/mman.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include "check.h"
@@ -107,9 +108,49 @@ int test(void) {
   int passed;
   memcpy(&passed, CMSG_DATA(h), sizeof passed);
   CHECK(write(passed, "y", 1) == 1 && read(pipes[0], b, 1) == 1 && b[0] == 'y');
+  // A memory file keeps its seals when the descriptor is passed and the one that made it is closed
+  extern int memfd_create(const char*, unsigned);
+  int made = memfd_create("pass", 1 | 2);
+  CHECK(made >= 0 && ftruncate(made, 4096) == 0 && fcntl(made, 1033, 2 | 4) == 0);
+  memset(control, 0, sizeof control);
+  part = (struct iovec){"x", 1};
+  m = (struct msghdr){.msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control};
+  h = CMSG_FIRSTHDR(&m);
+  h->cmsg_level = SOL_SOCKET, h->cmsg_type = SCM_RIGHTS, h->cmsg_len = CMSG_LEN(sizeof(int));
+  memcpy(CMSG_DATA(h), &made, sizeof(int));
+  CHECK(sendmsg(pair[0], &m, 0) == 1 && close(made) == 0);
+  memset(control, 0, sizeof control);
+  part = (struct iovec){b, 1};
+  m = (struct msghdr){.msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof control};
+  CHECK(recvmsg(pair[1], &m, 0) == 1 && (h = CMSG_FIRSTHDR(&m)) && h->cmsg_type == SCM_RIGHTS);
+  memcpy(&passed, CMSG_DATA(h), sizeof passed);
+  CHECK((fcntl(passed, 1034) & (2 | 4)) == (2 | 4));
+  char* shared = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, passed, 0);
+  CHECK(shared != MAP_FAILED && munmap(shared, 4096) == 0 && close(passed) == 0);
   struct ucred who;
   socklen_t size = sizeof who;
   CHECK(getsockopt(pair[0], SOL_SOCKET, SO_PEERCRED, &who, &size) == 0 && who.uid == getuid() && who.pid == getpid());
+
+  // Chromium's crash socket is a Unix SOCK_SEQPACKET pair that asks for the sender's credentials
+  int seq[2], kind = 0, on = 1;
+  socklen_t kind_n = sizeof kind;
+  CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, seq) == 0);
+  CHECK(getsockopt(seq[0], SOL_SOCKET, SO_TYPE, &kind, &kind_n) == 0 && kind == SOCK_SEQPACKET);
+  CHECK(setsockopt(seq[1], SOL_SOCKET, SO_PASSCRED, &on, sizeof on) == 0);
+  CHECK(send(seq[0], "abcd", 4, 0) == 4 && send(seq[0], "ef", 2, 0) == 2);
+  CHECK(recv(seq[1], b, sizeof b, 0) == 4 && !memcmp(b, "abcd", 4));
+  CHECK(recv(seq[1], b, sizeof b, 0) == 2 && !memcmp(b, "ef", 2));
+  char cred[CMSG_SPACE(sizeof(struct ucred))] = {0};
+  part = (struct iovec){b, sizeof b};
+  CHECK(send(seq[0], "z", 1, 0) == 1);
+  m = (struct msghdr){.msg_iov = &part, .msg_iovlen = 1, .msg_control = cred, .msg_controllen = sizeof cred};
+  CHECK(recvmsg(seq[1], &m, 0) == 1 && (h = CMSG_FIRSTHDR(&m)) && h->cmsg_level == SOL_SOCKET && h->cmsg_type == SCM_CREDENTIALS);
+  memcpy(&who, CMSG_DATA(h), sizeof who);
+  CHECK(who.pid == getpid() && who.uid == getuid());
+  int again = dup(seq[0]);
+  kind_n = sizeof kind;
+  CHECK(again >= 0 && getsockopt(again, SOL_SOCKET, SO_TYPE, &kind, &kind_n) == 0 && kind == SOCK_SEQPACKET);
+  close(again), close(seq[0]), close(seq[1]);
 
   struct ifaddrs* all;
   CHECK(getifaddrs(&all) == 0);
@@ -120,6 +161,8 @@ int test(void) {
   CHECK(loopback);
 
   // epoll with an event counter and a timer
+  errno = 0;
+  CHECK(eventfd(0, ~0) == -1 && errno == EINVAL);
   int ep = epoll_create1(EPOLL_CLOEXEC), ev = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC), timer = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
   CHECK(ep >= 0 && ev >= 0 && timer >= 0);
   struct epoll_event event = {EPOLLIN, {.fd = ev}}, out[4];

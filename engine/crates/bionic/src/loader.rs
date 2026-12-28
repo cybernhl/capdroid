@@ -21,6 +21,8 @@ pub struct Library {
     needed: Vec<Needed>,
     tls: Option<usize>,
     keep: AtomicBool,
+    /// Set once the library's code may run: its indirections are bound and its pages have their protections.
+    bound: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -196,9 +198,12 @@ fn group(root: &Arc<Library>) -> Vec<Needed> {
     all
 }
 
+#[derive(Clone, Copy)]
 enum Found {
     At(usize),
     Thread { module: usize, offset: usize },
+    /// An ifunc whose library is not executable yet. The resolver is called once its pages can run.
+    Resolver(usize),
 }
 
 unsafe fn found(l: &Library, s: &Symbol) -> Found {
@@ -207,6 +212,9 @@ unsafe fn found(l: &Library, s: &Symbol) -> Found {
     }
     let address = l.base + s.value as usize;
     if s.info & 15 == STT_GNU_IFUNC {
+        if !l.bound.load(Ordering::Acquire) {
+            return Found::Resolver(address);
+        }
         return Found::At(choose(address));
     }
     Found::At(address)
@@ -400,7 +408,7 @@ unsafe fn load(path: &str, file: Option<(&File, u64)>, folders: &[String], fresh
         let near = near.ok_or_else(|| undo(format!("dlopen failed: library \"{n}\" not found: needed by {path}")))?;
         needed.push(Needed::Ours(load(&near, None, folders, fresh).map_err(undo)?));
     }
-    let l = Arc::new(Library { name, path: path.to_string(), base, start: memory as usize, size, headers, dynamic, needed, tls, keep: AtomicBool::new(false) });
+    let l = Arc::new(Library { name, path: path.to_string(), base, start: memory as usize, size, headers, dynamic, needed, tls, keep: AtomicBool::new(false), bound: AtomicBool::new(false) });
     LOADED.write().unwrap().push(l.clone());
     add_range(l.start, l.size);
     fresh.push(l.clone());
@@ -444,37 +452,42 @@ unsafe fn bind(l: &Arc<Library>, all: &[Needed]) -> Result<(), String> {
     // A library sees itself and what it needs even if another one with the same name was found first
     let own = group(l);
     let mut wrong = None;
-    let mut known: HashMap<usize, Option<(usize, usize, bool)>> = HashMap::new(); // symbol: address or module, offset, thread's
+    let mut known: HashMap<usize, Option<Found>> = HashMap::new();
+    // ifunc resolvers run only after the code is executable: slot, resolver, addend
+    let mut pending: Vec<(*mut usize, usize, usize)> = vec![];
     relocations(&l.dynamic, l.base, |r| {
         let to = (l.base + r.offset as usize) as *mut usize;
         let (kind, index) = (r.info as u32, (r.info >> 32) as usize);
         let mut symbol = || {
-            *known.entry(index).or_insert_with(|| {
+            known.entry(index).or_insert_with(|| {
                 if index == 0 {
-                    return Some((l.tls.unwrap_or(0), 0, true)).filter(|_| matches!(kind, 1028..=1031));
+                    return Some(Found::Thread { module: l.tls.unwrap_or(0), offset: 0 }).filter(|_| matches!(kind, 1028..=1031));
                 }
                 let s = l.dynamic.symbol(index);
                 let name = l.dynamic.string(s.name as u64);
                 match search(all, name).or_else(|| search(&own, name)) {
-                    Some(Found::At(a)) => Some((a, 0, false)),
-                    Some(Found::Thread { module, offset }) => Some((module, offset, true)),
+                    Some(found) => Some(found),
                     None if s.info >> 4 == STB_WEAK => None,
-                    None => Some((missing(name, &l.name), 0, false)),
+                    None => Some(Found::At(missing(name, &l.name))),
                 }
-            })
+            }).as_ref().copied()
         };
         let add = r.addend as usize;
         match kind {
             0 => {}
-            1027 => *to = l.base.wrapping_add(add),                                  // RELATIVE
-            257 | 1025 | 1026 => *to = symbol().map_or(0, |s| s.0).wrapping_add(add), // ABS64, GLOB_DAT, JUMP_SLOT
-            1032 => *to = choose(l.base.wrapping_add(add)),                          // IRELATIVE
-            1028 => *to = symbol().map_or(0, |s| s.0),                               // DTPMOD
-            1029 => *to = symbol().map_or(0, |s| s.1).wrapping_add(add),             // DTPREL
+            1027 => *to = l.base.wrapping_add(add), // RELATIVE
+            257 | 1025 | 1026 => match symbol() { // ABS64, GLOB_DAT, JUMP_SLOT
+                Some(Found::Resolver(f)) => pending.push((to, f, add)),
+                Some(Found::At(a)) => *to = a.wrapping_add(add),
+                Some(Found::Thread { .. }) | None => *to = 0,
+            },
+            1032 => pending.push((to, l.base.wrapping_add(add), 0)), // IRELATIVE
+            1028 => *to = match symbol() { Some(Found::Thread { module, .. }) => module, _ => 0 }, // DTPMOD
+            1029 => *to = match symbol() { Some(Found::Thread { offset, .. }) => offset.wrapping_add(add), _ => 0 }, // DTPREL
             1031 => {
                 // TLSDESC
                 let (f, x) = match symbol() {
-                    Some((module, offset, true)) => (tls::descriptor as *const () as usize, Box::into_raw(Box::new(tls::Index { module, offset: offset.wrapping_add(add) })) as usize),
+                    Some(Found::Thread { module, offset }) => (tls::descriptor as *const () as usize, Box::into_raw(Box::new(tls::Index { module, offset: offset.wrapping_add(add) })) as usize),
                     _ => (tls::descriptor_of_nothing as *const () as usize, add),
                 };
                 *to = f;
@@ -520,17 +533,41 @@ unsafe fn bind(l: &Arc<Library>, all: &[Needed]) -> Result<(), String> {
             }
         }
     }
+    if !pending.is_empty() {
+        // Resolvers are ordinary code of the library. The mapping is still writable, and macOS will not run that.
+        for (i, _) in pages.iter().enumerate().filter(|(_, p)| **p & PROT_EXEC != 0) {
+            let at = l.start + i * PAGE;
+            if mprotect(at as *mut c_void, PAGE, PROT_READ | PROT_EXEC) != 0 {
+                return Err(format!("dlopen failed: {}: macOS refused its memory", l.path));
+            }
+        }
+        sys_icache_invalidate(l.start as *mut c_void, l.size);
+        let mut resolved = Vec::with_capacity(pending.len());
+        for (slot, resolver, add) in pending {
+            resolved.push((slot, choose(resolver).wrapping_add(add)));
+        }
+        if mprotect(l.start as *mut c_void, l.size, PROT_READ | PROT_WRITE) != 0 {
+            return Err(format!("dlopen failed: {}: macOS refused its memory", l.path));
+        }
+        for (slot, value) in resolved {
+            *slot = value;
+        }
+    }
     for (i, p) in pages.iter().enumerate() {
         let at = l.start + i * PAGE;
         let both = p & PROT_WRITE != 0 && p & PROT_EXEC != 0;
         if both {
             SHARED.write().unwrap().insert(at);
         }
-        if mprotect(at as *mut c_void, PAGE, if both { PROT_READ | PROT_EXEC } else { *p }) != 0 {
+        // A page that no segment covers stays as it was mapped. Protection 0 would make it unreadable, and the instruction
+        // cache is invalidated over the whole library.
+        let protection = if both { PROT_READ | PROT_EXEC } else if *p == 0 { PROT_READ | PROT_WRITE } else { *p };
+        if mprotect(at as *mut c_void, PAGE, protection) != 0 {
             return Err(format!("dlopen failed: {}: macOS refused its memory", l.path));
         }
     }
     sys_icache_invalidate(l.start as *mut c_void, l.size);
+    l.bound.store(true, Ordering::Release);
     Ok(())
 }
 
@@ -576,6 +613,7 @@ fn address(f: Found) -> usize {
     match f {
         Found::At(a) => a,
         Found::Thread { module, offset } => unsafe { tls::tls_get_addr(&tls::Index { module, offset }) },
+        Found::Resolver(f) => unsafe { choose(f) },
     }
 }
 

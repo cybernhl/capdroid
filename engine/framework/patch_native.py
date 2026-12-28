@@ -79,6 +79,102 @@ change("frameworks/base/libs/hwui/pipeline/skia/SkiaRecordingCanvas.cpp",
        ("""#ifdef __ANDROID__ // Layoutlib does not support Layers
     if (layerUpdater != nullptr) {""", """#if 1
     if (layerUpdater != nullptr) {"""))
+# The host pipeline is the CPU one. The functor still has to exist so Chromium can be asked to draw.
+change("frameworks/base/libs/hwui/WebViewFunctorManager.h",
+       ("""#ifdef __ANDROID__
+    sp<SurfaceControl> mSurfaceControl = nullptr;
+#endif""",
+        """    sp<SurfaceControl> mSurfaceControl = nullptr;"""))
+# This engine has no SurfaceFlinger. WebView still draws through its functor; overlays have nowhere to go.
+change("frameworks/base/libs/hwui/WebViewFunctorManager.cpp",
+       ('#include <gui/SurfaceComposerClient.h>\n', '#include <gui/SurfaceControl.h>\n'),
+       ("""        case RenderPipelineType::SkiaGL:
+            return RenderMode::OpenGL_ES;
+        case RenderPipelineType::SkiaVulkan:
+            return RenderMode::Vulkan;""",
+        """        case RenderPipelineType::SkiaGL:
+        case RenderPipelineType::SkiaCpu:
+            return RenderMode::OpenGL_ES;
+        case RenderPipelineType::SkiaVulkan:
+            return RenderMode::Vulkan;"""),
+       ("""        auto* grContext = renderthread::RenderThread::getInstance().getGrContext();
+        if (grContext) grContext->resetContext();""",
+        """        // This pipeline has no GPU context to reset."""),
+       ("""bool WebViewFunctor::prepareRootSurfaceControl() {
+    if (!Properties::enableWebViewOverlays) return false;
+
+    renderthread::CanvasContext* activeContext = renderthread::CanvasContext::getActiveContext();
+    if (!activeContext) return false;
+
+    sp<SurfaceControl> rootSurfaceControl = activeContext->getSurfaceControl();
+    if (!rootSurfaceControl) return false;
+
+    int32_t rgid = activeContext->getSurfaceControlGenerationId();
+    if (mParentSurfaceControlGenerationId != rgid) {
+        reparentSurfaceControl(reinterpret_cast<ASurfaceControl*>(rootSurfaceControl.get()));
+        mParentSurfaceControlGenerationId = rgid;
+    }
+
+    return true;
+}""",
+        """bool WebViewFunctor::prepareRootSurfaceControl() {
+    return false;
+}"""),
+       ("""ASurfaceControl* WebViewFunctor::getSurfaceControl() {
+    ATRACE_NAME("WebViewFunctor::getSurfaceControl");
+    if (mSurfaceControl != nullptr) {
+        return reinterpret_cast<ASurfaceControl*>(mSurfaceControl.get());
+    }
+
+    renderthread::CanvasContext* activeContext = renderthread::CanvasContext::getActiveContext();
+    LOG_ALWAYS_FATAL_IF(activeContext == nullptr, "Null active canvas context!");
+
+    sp<SurfaceControl> rootSurfaceControl = activeContext->getSurfaceControl();
+    LOG_ALWAYS_FATAL_IF(rootSurfaceControl == nullptr, "Null root surface control!");
+
+    mParentSurfaceControlGenerationId = activeContext->getSurfaceControlGenerationId();
+
+    SurfaceComposerClient* client = rootSurfaceControl->getClient().get();
+    mSurfaceControl = client->createSurface(
+            String8("Webview Overlay SurfaceControl"), 0 /* width */, 0 /* height */,
+            // Format is only relevant for buffer queue layers.
+            PIXEL_FORMAT_UNKNOWN /* format */, ISurfaceComposerClient::eFXSurfaceBufferState,
+            rootSurfaceControl->getHandle());
+
+    activeContext->prepareSurfaceControlForWebview();
+    SurfaceComposerClient::Transaction transaction;
+    transaction.setLayer(mSurfaceControl, -1).show(mSurfaceControl).apply();
+    return reinterpret_cast<ASurfaceControl*>(mSurfaceControl.get());
+}""",
+        """ASurfaceControl* WebViewFunctor::getSurfaceControl() {
+    return nullptr;
+}"""),
+       ("""void WebViewFunctor::mergeTransaction(ASurfaceTransaction* transaction) {
+    ATRACE_NAME("WebViewFunctor::mergeTransaction");
+    if (transaction == nullptr) return;
+    bool done = false;
+    renderthread::CanvasContext* activeContext = renderthread::CanvasContext::getActiveContext();
+    // activeContext might be null when called from mCallbacks.removeOverlays()
+    if (activeContext != nullptr) {
+        done = activeContext->mergeTransaction(transaction, mSurfaceControl);
+    }
+    if (!done) {
+        reinterpret_cast<SurfaceComposerClient::Transaction*>(transaction)->apply();
+    }
+}""",
+        """void WebViewFunctor::mergeTransaction(ASurfaceTransaction*) {
+}"""),
+       ("""void WebViewFunctor::reparentSurfaceControl(ASurfaceControl* parent) {
+    ATRACE_NAME("WebViewFunctor::reparentSurfaceControl");
+    if (mSurfaceControl == nullptr) return;
+
+    SurfaceComposerClient::Transaction transaction;
+    transaction.reparent(mSurfaceControl, sp<SurfaceControl>::fromExisting(
+                                                  reinterpret_cast<SurfaceControl*>(parent)));
+    mergeTransaction(reinterpret_cast<ASurfaceTransaction*>(&transaction));
+}""",
+        """void WebViewFunctor::reparentSurfaceControl(ASurfaceControl*) {
+}"""))
 change("frameworks/base/libs/hwui/pipeline/skia/LayerDrawable.cpp", ("#include <shaders/shaders.h>\n", ""), ("if (context == nullptr) {", "if (false) {"))
 change("frameworks/base/libs/hwui/jni/android_graphics_TextureLayer.cpp", ("namespace android {\n", "#include <capdroid_frames.h>\nnamespace android {\n"),
        ("""    ASurfaceTexture* surfaceTexture = ASurfaceTexture_fromSurfaceTexture(env, surface);

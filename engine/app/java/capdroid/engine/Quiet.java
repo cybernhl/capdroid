@@ -13,7 +13,9 @@ import android.app.UiModeManager;
 import android.content.pm.UserInfo;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.os.RemoteException;
 import android.os.UserManager;
+import com.android.internal.os.IResultReceiver;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -27,7 +29,6 @@ class Quiet {
         String[][] names = {
             {"permissionmgr", "android.permission.IPermissionManager"}, {"permission", "android.os.IPermissionController"}, {"permission_checker", "android.permission.IPermissionChecker"},
             {"appops", "com.android.internal.app.IAppOpsService"}, {"user", "android.os.IUserManager"}, {"power", "android.os.IPowerManager"},
-            {"input_method", "com.android.internal.view.IInputMethodManager"},
             {"accessibility", "android.view.accessibility.IAccessibilityManager"}, {"notification", "android.app.INotificationManager"},
             {"alarm", "android.app.IAlarmManager"}, {"jobscheduler", "android.app.job.IJobScheduler"}, {"audio", "android.media.IAudioService"},
             {"clipboard", "android.content.IClipboard"}, {"connectivity", "android.net.IConnectivityManager"}, {"wifi", "android.net.wifi.IWifiManager"},
@@ -85,6 +86,50 @@ class Quiet {
         services.get("mount").on("getVolumeList", a -> new StorageVolume[] {storage()});
         services.get("power").on("isInteractive", a -> true).on("isDisplayInteractive", a -> true).on("isWakeLockLevelSupported", a -> true)
                 .on("isWakeLockLevelSupportedWithDisplayId", a -> true).on("isIgnoringBatteryOptimizations", a -> false);
+        autofill(services.get("autofill"));
+        // This phone has no thermal sensors. WebView refuses to start unless a status listener can be registered.
+        services.get("thermalservice").on("getCurrentThermalStatus", a -> 0).on("getCurrentThermalStatusForDevice", a -> 0)
+                .on("registerThermalStatusListener", a -> true).on("registerThermalStatusListenerForDevice", a -> true)
+                .on("unregisterThermalStatusListener", a -> true)
+                .on("registerThermalEventListener", a -> true).on("registerThermalEventListenerWithType", a -> true)
+                .on("unregisterThermalEventListener", a -> true)
+                .on("getCurrentTemperatures", a -> new android.os.Temperature[0])
+                .on("getCurrentTemperaturesWithType", a -> new android.os.Temperature[0])
+                .on("getCurrentCoolingDevices", a -> new android.os.CoolingDevice[0])
+                .on("getCurrentCoolingDevicesWithType", a -> new android.os.CoolingDevice[0]);
+    }
+
+    /** This phone has no autofill service. Calls that wait on a result receiver get an empty answer at once. */
+    private static void autofill(Service service) {
+        if (service == null) {
+            return;
+        }
+        service.on("addClient", a -> answer((IResultReceiver) a[3], 0, null))
+                .on("startSession", a -> answer((IResultReceiver) a[10], 0, null))
+                .on("getFillEventHistory", a -> answer((IResultReceiver) a[0], 0, null))
+                .on("restoreSession", a -> answer((IResultReceiver) a[3], 0, null))
+                .on("isServiceSupported", a -> answer((IResultReceiver) a[1], 0, extra(0)))
+                .on("isServiceEnabled", a -> answer((IResultReceiver) a[2], 0, extra(0)))
+                .on("getUserData", a -> answer((IResultReceiver) a[0], 0, null))
+                .on("getUserDataId", a -> answer((IResultReceiver) a[0], 0, null))
+                .on("isFieldClassificationEnabled", a -> answer((IResultReceiver) a[0], 0, extra(0)))
+                .on("getAutofillServiceComponentName", a -> answer((IResultReceiver) a[0], 0, null))
+                .on("getAvailableFieldClassificationAlgorithms", a -> answer((IResultReceiver) a[0], 0, null))
+                .on("getDefaultFieldClassificationAlgorithm", a -> answer((IResultReceiver) a[0], 0, null))
+                .on("setAugmentedAutofillWhitelist", a -> answer((IResultReceiver) a[2], 0, null));
+    }
+
+    private static Object answer(IResultReceiver receiver, int code, Bundle data) throws RemoteException {
+        if (receiver != null) {
+            receiver.send(code, data);
+        }
+        return null;
+    }
+
+    private static Bundle extra(int value) {
+        Bundle data = new Bundle();
+        data.putInt("EXTRA", value);
+        return data;
     }
 
     /** The app's own, if it or the user chose some. The bridge keeps them. */

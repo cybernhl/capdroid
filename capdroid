@@ -79,6 +79,7 @@ def environment(base=None):
     env = dict(os.environ if base is None else base)
     if os.environ.get("CAPDROID_ENGINE"):
         env.pop("ANDROID_CLI_APKSIM", None)
+        env.pop("DYLD_INSERT_LIBRARIES", None)  # bridge.dylib hangs capdroid-engine before main
     else:
         env["ANDROID_CLI_APKSIM"] = "1"
     return env
@@ -1420,6 +1421,8 @@ def cmd_cert(o):
 
 def bridge_library():
     """The library that is loaded into apps, or None. See bridge/README.md."""
+    if os.environ.get("CAPDROID_ENGINE"):
+        return None     # CapDroid's own engine answers for the apps; the apksim bridge is not loaded
     library = Path(__file__).resolve().parent / "CapDroid.app/Contents/Resources/bridge/bridge.dylib"
     return library if sys.platform == "darwin" and library.is_file() else None
 
@@ -1826,10 +1829,11 @@ class AdbConnection:
             except ValueError:
                 tokens = []
             v2 = bool(match) and "v2" in match.group(1).split(",")
-            if match and (words := self.relay.reader.words(match.group(2))):
+            native = bool(os.environ.get("CAPDROID_ENGINE"))
+            if not native and match and (words := self.relay.reader.words(match.group(2))):
                 self.relay.home.background(self.answer, self.relay.screen.answer, words, a, data, v2)
                 return
-            if tokens and not re.search(r"[;&|<>`\n]|\$\(", match.group(2)):
+            if not native and tokens and not re.search(r"[;&|<>`\n]|\$\(", match.group(2)):
                 answer = debug.command(tokens) or (self.relay.am_start if tokens[:2] in (["am", "start"], ["am", "start-activity"])
                           else self.relay.am_broadcast if tokens[:2] == ["am", "broadcast"]
                           else self.relay.force_stop if tokens[:2] == ["am", "force-stop"]
@@ -2754,8 +2758,13 @@ class Home:
     def settings_for(self, instance):
         """The environment that loads the library into an app."""
         if not self.library:
-            return {}
-        settings = {"APKBOX_BUS": str(self.bus), "DYLD_INSERT_LIBRARIES": str(self.library), "CAPDROID_PHONE": str(os.getpid())}
+            settings = {"APKBOX_BUS": str(self.bus), "CAPDROID_PHONE": str(os.getpid())}
+            if read_config().get("gboard") == "off":
+                settings["CAPDROID_GBOARD"] = "off"
+            return settings
+        settings = {"APKBOX_BUS": str(self.bus), "CAPDROID_PHONE": str(os.getpid())}
+        if not os.environ.get("CAPDROID_ENGINE"):
+            settings["DYLD_INSERT_LIBRARIES"] = str(self.library)
         if instance not in (HOME_INSTANCE, *MICROG_INSTANCES):
             settings["APKBOX_INSTANCE"] = instance
         settings["APKBOX_PHOTOS"] = str(PHOTOS)
@@ -2766,6 +2775,8 @@ class Home:
             settings["APKBOX_CAMERA"] = "off"
         if read_config().get("fingerprint") == "off":
             settings["APKBOX_FINGERPRINT"] = "off"
+        if read_config().get("gboard") == "off":
+            settings["CAPDROID_GBOARD"] = "off"
         relay = self.relay_for_browser() if instance == BROWSER else None
         if any(CERTS.glob("*.*")):
             settings["APKBOX_CERTS"] = str(CERTS)

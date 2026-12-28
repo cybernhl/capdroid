@@ -46,7 +46,8 @@ class Dispatch(unittest.TestCase):
                 self.assertEqual(self.module["environment"]()["ANDROID_CLI_APKSIM"], "1")
 
     def test_merged_child_environment(self):
-        base = {"HOME": "/tmp/another-isolated-home", "ANDROID_CLI_APKSIM": "old", "DROIDSIM_ROOT": "/tmp/phone"}
+        base = {"HOME": "/tmp/another-isolated-home", "ANDROID_CLI_APKSIM": "old", "DROIDSIM_ROOT": "/tmp/phone",
+                "DYLD_INSERT_LIBRARIES": "/tmp/bridge.dylib"}
         with patch.dict(os.environ, {"CAPDROID_ENGINE": NATIVE}):
             self.assertEqual(
                 self.module["environment"](base),

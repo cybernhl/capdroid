@@ -292,6 +292,12 @@ PATCHES = {
             }
         }
         AconfigPackage aconfigPackage""")],
+    # Drawing is the CPU pipeline, which has no GL functor. A software layer makes WebView paint the page into its canvas.
+    "WebView.java": [("        super(context, attrs, defStyleAttr, defStyleRes);\n",
+                      "        super(context, attrs, defStyleAttr, defStyleRes);\n        setLayerType(LAYER_TYPE_SOFTWARE, null);\n")],
+    # This phone has no isolated renderer process yet. WebView's in-process renderer is the one that can draw here.
+    "WebViewDelegate.java": [("        return true;\n    }\n\n    /**\n     * Returns the data directory suffix",
+                              "        return false;\n    }\n\n    /**\n     * Returns the data directory suffix")],
     # Asks the operator's server for the phone number, with a library that is not built
     "PhoneNumberManagerService.java": [("private Ts43PhoneNumberController ", "private Object "), ("new Ts43PhoneNumberController(context)", "null")],
 "UnsafeUtil.java": [

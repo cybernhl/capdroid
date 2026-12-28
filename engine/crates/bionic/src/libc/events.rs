@@ -145,6 +145,9 @@ unsafe fn take(fd: c_int, s: &mut Special) -> Result<Option<u64>, ()> {
 
 pub unsafe extern "C" fn write(fd: c_int, from: *const c_void, n: usize) -> isize {
     let Some(s) = special(fd) else {
+        if super::files::memfd_write_sealed(fd) {
+            return fail(errno::EPERM);
+        }
         return sys(crate::mac::write(fd, from, n));
     };
     let mut s = s.lock().unwrap();
@@ -175,7 +178,12 @@ pub unsafe extern "C" fn close(fd: c_int) -> c_int {
             }
         }
     }
-    sys(mac_close(fd))
+    let closed = sys(mac_close(fd));
+    if closed == 0 {
+        super::sockets::fd_closed(fd);
+        super::files::fd_closed(fd);
+    }
+    closed
 }
 
 /// `fcntl` on a timer, which a `kqueue` does not take.
@@ -194,6 +202,10 @@ pub unsafe fn control(fd: c_int, what: c_int, argument: usize) -> Option<c_int> 
 }
 
 unsafe extern "C" fn eventfd(initial: u32, flags: c_int) -> c_int {
+    // EFD_SEMAPHORE, EFD_NONBLOCK, EFD_CLOEXEC. Chromium probes with every bit set and expects EINVAL.
+    if flags & !(1 | 0o4000 | 0o2000000) != 0 {
+        return fail(errno::EINVAL);
+    }
     let mut fds = [0; 2];
     if socketpair(1, 1, 0, fds.as_mut_ptr()) != 0 {
         return sys(-1);

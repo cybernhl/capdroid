@@ -18,6 +18,7 @@ import android.view.InsetsState;
 import android.view.SurfaceControl;
 import android.view.View;
 import android.view.ViewRootImpl;
+import android.view.WindowInsets;
 import android.view.WindowLayout;
 import android.view.WindowManager;
 import android.view.WindowManagerGlobal;
@@ -35,7 +36,7 @@ class WindowManagerState {
     WindowLayout mWindowLayout = new WindowLayout();
     private final Map<IBinder, WindowState> all = new LinkedHashMap<>();
     private final List<IRotationWatcher> watchers = new ArrayList<>();
-    private int next;
+    private int next, lastIme;
     private float[] scales = {1, 1, 1};
     final Service session = new Service(IWindowSession.class)
             .on("addToDisplay", a -> add((IWindow) a[0], (WindowManager.LayoutParams) a[1], (Integer) a[2], (Integer) a[4], (InputChannel) a[5], (WindowRelayoutResult) a[6]))
@@ -62,10 +63,13 @@ class WindowManagerState {
                 WindowState w = forClient(((IWindow) a[0]).asBinder());
                 if (w != null) {
                     w.requestedVisibleTypes = (Integer) a[1];
+                    if (w.attrs.type <= WindowManager.LayoutParams.LAST_APPLICATION_WINDOW) {
+                        InputMethods.get().imeVisible((w.requestedVisibleTypes & WindowInsets.Type.ime()) != 0);
+                    }
                 }
                 return null;
             })
-            .on("setInsets", a -> touchable((IWindow) a[0], (Integer) a[1], (Rect) (a[1].equals(1) ? a[2] : a[3]), (Region) a[4]))
+            .on("setInsets", a -> insets((IWindow) a[0], (Integer) a[1], (Rect) a[2], (Rect) a[3], (Region) a[4]))
             .on("clearTouchableRegion", a -> touchable((IWindow) a[0], 0, null, null))
             .on("onRectangleOnScreenRequested", a -> null)
             .on("reportSystemGestureExclusionChanged", a -> null)
@@ -177,6 +181,8 @@ class WindowManagerState {
             }
         } else if (attributes.type != WindowManager.LayoutParams.TYPE_TOAST && attributes.type != WindowManager.LayoutParams.TYPE_PRIVATE_PRESENTATION
                 && attributes.type != WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                && attributes.type != WindowManager.LayoutParams.TYPE_INPUT_METHOD
+                && attributes.type != WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG
                 && InstalledPackages.current().check(AppRunner.app, android.Manifest.permission.SYSTEM_ALERT_WINDOW) != 0 && !capdroids()) {
             return WindowManagerGlobal.ADD_PERMISSION_DENIED;
         }
@@ -231,8 +237,13 @@ class WindowManagerState {
         fillResult(w, result);
         int flags = 0;
         if (show && w.surface == null) {
-            w.surface = new SurfaceControl.Builder().setName(String.valueOf(w.attrs.getTitle())).setBufferSize(w.frames.frame.width(), w.frames.frame.height())
-                    .setFlags((w.attrs.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0 ? SurfaceControl.SECURE : 0).setCallsite("capdroid").build();
+            SurfaceControl.Builder made = new SurfaceControl.Builder().setName(String.valueOf(w.attrs.getTitle())).setBufferSize(w.frames.frame.width(), w.frames.frame.height())
+                    .setFlags((w.attrs.flags & WindowManager.LayoutParams.FLAG_SECURE) != 0 ? SurfaceControl.SECURE : 0).setCallsite("capdroid");
+            if (w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD
+                    || w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG) {
+                made.setFormat(android.graphics.PixelFormat.TRANSLUCENT).setOpaque(false);
+            }
+            w.surface = made.build();
             flags |= WindowManagerGlobal.RELAYOUT_RES_SURFACE_CHANGED;
         }
         if (!was && show) {
@@ -251,7 +262,32 @@ class WindowManagerState {
             w.surface = null;
         }
         focus();
+        if (w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD
+                || w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG) {
+            imeInsets();
+        }
         return flags;
+    }
+
+    /** How tall the on-screen keyboard is now, or 0 when it is hidden. */
+    synchronized int imeHeight() {
+        for (WindowState w : all.values()) {
+            if (w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD && w.shown()) {
+                int top = w.contentInsets.top > 0 ? w.contentInsets.top : w.visibleInsets.top;
+                int height = w.frames.frame.height();
+                return top > 0 && top < height ? height - top : 0;
+            }
+        }
+        return 0;
+    }
+
+    /** The keyboard changed size: every window hears the new insets. */
+    private void imeInsets() {
+        int now = imeHeight();
+        if (now != lastIme) {
+            lastIme = now;
+            onDisplayChanged(List.of());
+        }
     }
 
     /** Puts all windows where they belong, with the shade behind those that want one. */
@@ -274,6 +310,11 @@ class WindowManagerState {
             if (w.surface != null) {
                 Rect at = w.frames.frame, more = w.attrs.surfaceInsets;
                 t.setPosition(w.surface, at.left - more.left, at.top - more.top).setLayer(w.surface, z + 1).setVisibility(w.surface, w.shown());
+                int top = w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD
+                        ? (w.contentInsets.top > 0 ? w.contentInsets.top : w.visibleInsets.top) : 0;
+                if (top > 0 && top < at.height()) {
+                    t.setCrop(w.surface, new Rect(0, top, at.width(), at.height()));
+                }
             }
         }
         t.apply();
@@ -332,6 +373,20 @@ class WindowManagerState {
     // ---- which window gets what --------------------------------------------------------------------------------------------------
 
     /** The window that a touch at this point goes to, the topmost first. */
+    private synchronized Object insets(IWindow window, int what, Rect content, Rect visible, Region region) {
+        WindowState w = all.get(window.asBinder());
+        if (w != null) {
+            w.contentInsets.set(content == null ? new Rect() : content);
+            w.visibleInsets.set(visible == null ? new Rect() : visible);
+            touchable(window, what, what == 1 ? content : visible, region);
+            if (w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD) {
+                stack();
+                imeInsets();
+            }
+        }
+        return null;
+    }
+
     private synchronized Object touchable(IWindow window, int what, Rect edges, Region region) {
         WindowState w = all.get(window.asBinder());
         if (w != null) {
