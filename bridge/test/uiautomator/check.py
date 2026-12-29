@@ -1,11 +1,11 @@
 """adb shell uiautomator dump and screencap against a phone without a window: check.py FOLDER ROOT"""
-import json, os, re, shutil, socket, struct, subprocess, sys, time, zlib
+import json, os, re, socket, struct, subprocess, sys, time, zlib
 from pathlib import Path
 from xml.etree import ElementTree
 
 B, ROOT = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
 APP = "dev.apkbox.uitest"
-NATIVE = os.environ.get("CAPDROID_ENGINE")
+NATIVE = os.environ.get("CAPDROID_ENGINE") or str(ROOT / "engine/build/out/home/bin/capdroid-engine")
 home = B / "home"
 (home / ".apkbox").mkdir(parents=True)
 (home / ".android").mkdir(parents=True)  # adb keys of this phone only; never the Mac's ~/.android
@@ -18,15 +18,10 @@ env = {k: v for k, v in os.environ.items() if not k.startswith(("APKBOX_", "DROI
 env.update(HOME=str(home), CFFIXED_USER_HOME=str(home), ANDROID_USER_HOME=str(home), ANDROID_ADB_SERVER_PORT=str(port),
            ADB_USB="0", ADB_MDNS="0", ADB_LOCAL_TRANSPORT_MAX_PORT="0")
 env.pop("DYLD_INSERT_LIBRARIES", None)
-if NATIVE:
-    env.pop("ANDROID_CLI_APKSIM", None)
-    env["CAPDROID_ENGINE"] = NATIVE
-    env["CAPDROID_ENGINE_HOME"] = os.environ.get("CAPDROID_ENGINE_HOME") or str(ROOT / "engine/build/out/home")
-    env["DROIDSIM_ROOT"] = str(B / "phone")
-    env["APKBOX_HOME"] = str(home / ".apkbox")
-else:
-    env["ANDROID_CLI_APKSIM"] = "1"
-    env["APKBOX_ANDROID"] = os.environ.get("APKBOX_ANDROID") or shutil.which("android")
+env["CAPDROID_ENGINE"] = NATIVE
+env["CAPDROID_ENGINE_HOME"] = os.environ.get("CAPDROID_ENGINE_HOME") or str(ROOT / "engine/build/out/home")
+env["DROIDSIM_ROOT"] = str(B / "phone")
+env["APKBOX_HOME"] = str(home / ".apkbox")
 ADB = str(sdk / "platform-tools/adb")
 serial = None
 failed = 0
@@ -107,12 +102,9 @@ def shot():
 
 
 def turn(to):
-    """Rotate the test app. Own engine uses ctl; Google apksim keeps its rotate command."""
-    if NATIVE:
-        degrees = {"left": "90", "0": "0"}.get(to, to)
-        subprocess.run([NATIVE, "ctl", APP, "rotate", degrees], env=env, capture_output=True, timeout=30)
-    else:
-        subprocess.run([env["APKBOX_ANDROID"], "apksim", "--", "rotate", APP, to], env=env, capture_output=True, timeout=30)
+    """Rotate the test app."""
+    degrees = {"left": "90", "0": "0"}.get(to, to)
+    subprocess.run([NATIVE, "ctl", APP, "rotate", degrees], env=env, capture_output=True, timeout=30)
 
 
 def checks():

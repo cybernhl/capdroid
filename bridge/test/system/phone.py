@@ -312,9 +312,6 @@ def memory():
     os.environ["APKBOX_MEMORY_LEVEL"] = str(level)
     check("capdroid background", "up to 1" in tool("background", "1").stdout)
     up()
-    def helpers():
-        return [line for line in processes("android-cli ") if " ctl " not in line and " install " not in line]
-    check("no helper goes on waiting", until(lambda: not helpers(), 20), helpers())
     open_("one")
     open_("two")
     time.sleep(6)

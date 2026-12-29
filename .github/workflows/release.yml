@@ -77,7 +77,7 @@ jobs:
           dmg="out/CapDroid-$CAPDROID_VERSION.dmg"
           sum=$(shasum -a 256 "$dmg" | cut -d ' ' -f 1)
           cat > "$RUNNER_TEMP/notes.md" <<NOTES
-          Needs an Apple silicon Mac with macOS 14 or newer and Google's [Android CLI](https://developer.android.com/tools/agents/android-cli/download).
+          Needs an Apple silicon Mac with macOS 14 or newer.
           Open the disk image, drag CapDroid to Applications and follow *Read Me First*.
 
           SHA-256 of \`CapDroid-$CAPDROID_VERSION.dmg\`:

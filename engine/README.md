@@ -1,27 +1,41 @@
-# Independent CapDroid engine (experimental)
+# CapDroid's engine (experimental)
 
-The current CapDroid release still uses Google's reference runtime by default.
-This directory is an independent-engine development checkpoint, **not a working
-replacement Android phone or complete ART runtime**. It never silently falls back
-from a selected native engine to the legacy runtime.
+`./capdroid` runs Android apps only with this engine, which is built from the Android Open Source Project for Apple silicon Macs.
+If the engine is missing or fails, `capdroid` reports that and does not fall back to Google's apksim.
 
-## Native engine contract checkpoint
+`capdroid` uses the first of these:
 
-Build and test the original, dependency-free Rust CLI:
+1. The executable that `CAPDROID_ENGINE` names.
+2. `engine/bin/capdroid-engine`, where `pack.py` puts it inside the Mac app.
+3. `engine/build/out/home/bin/capdroid-engine`, which `app/build.py` builds in a checkout. `CAPDROID_ENGINE_BUILD` can name another build folder.
+
+## Building
+
+The AOSP sources go in `engine/build/src` (`engine/art/source-lock.tsv` pins some of them). There is no fetch script yet.
+Building needs the Xcode command line tools, Rust, JDK 21 and the Android SDK.
+
+```sh
+S=engine/build/src O=engine/build/out
+python3 -B engine/art/patch.py "$S"
+python3 -B engine/art/build.py "$S" "$O"
+python3 -B engine/art/corelib.py "$S" "$O"
+python3 -B engine/framework/extras.py "$S" "$O"
+python3 -B engine/framework/framework.py "$S" "$O"
+python3 -B engine/framework/compat.py "$O"
+python3 -B engine/framework/native.py "$S" "$O"
+python3 -B engine/app/build.py "$S" "$O"
+./capdroid doctor
+```
+
+`./make-mac-app.sh` packs this build into the menu bar app with `pack.py`.
+
+## Tests
 
 ```sh
 cargo test --offline --manifest-path engine/Cargo.toml
-cargo build --release --offline --manifest-path engine/Cargo.toml
 python3 -B -m unittest discover -s bridge/test/engine -p 'test_*.py'
-CAPDROID_ENGINE="$PWD/engine/target/release/capdroid-engine" ./capdroid doctor
-CAPDROID_ENGINE="$PWD/engine/target/release/capdroid-engine" ./capdroid raw -- version
+ENGINE="$PWD/engine/build/out/home/bin/capdroid-engine" engine/app/test/run.sh
 ```
-
-Only `version` is implemented in the native binary. CapDroid native mode allows
-`doctor` and `raw` without `--phone`; all phone operations are gated before legacy
-phone state is touched. Every unsupported engine command exits nonzero. Native APK
-launch, installation and UI are not implemented yet. Leave `CAPDROID_ENGINE` unset
-for current legacy behavior.
 
 ## Genuine runtime components under development
 

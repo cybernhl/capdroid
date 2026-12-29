@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -29,6 +30,7 @@ class Dispatch(unittest.TestCase):
         isolated.start()
         self.addCleanup(isolated.stop)
         self.module = runpy.run_path(str(ROOT / "capdroid"))
+        os.environ.pop("CAPDROID_ENGINE")
 
     def test_native_uses_only_our_engine(self):
         with patch.dict(os.environ, {"CAPDROID_ENGINE": NATIVE}), patch("shutil.which") as which:
@@ -36,27 +38,54 @@ class Dispatch(unittest.TestCase):
             self.assertNotIn("ANDROID_CLI_APKSIM", self.module["environment"]())
             which.assert_not_called()
 
-    def test_legacy_unchanged_for_absent_and_empty_native_selection(self):
+    def copy_beside(self, engines=()):
+        """A copy of capdroid whose engine folder holds only these engines."""
+        root = Path(os.environ["HOME"]).resolve() / "checkout"
+        root.mkdir(exist_ok=True)
+        shutil.copy(ROOT / "capdroid", root / "capdroid")
+        for name in engines:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).touch()
+        return root, runpy.run_path(str(root / "capdroid"))
+
+    def test_packed_engine_is_used_by_default(self):
+        root, module = self.copy_beside(["engine/bin/capdroid-engine", "engine/build/out/home/bin/capdroid-engine"])
+        packed = str(root / "engine/bin/capdroid-engine")
+        self.assertEqual(os.environ["CAPDROID_ENGINE"], packed)
+        self.assertEqual(module["command"](["version"]), [packed, "version"])
+
+    def test_built_engine_is_used_in_a_checkout(self):
+        root, module = self.copy_beside(["engine/build/out/home/bin/capdroid-engine"])
+        built = str(root / "engine/build/out/home/bin/capdroid-engine")
         for native in ({}, {"CAPDROID_ENGINE": ""}):
-            with self.subTest(native=native), patch.dict(os.environ, native):
-                self.assertEqual(
-                    self.module["command"](["version"]),
-                    [LEGACY, "apksim", "--", "version"],
-                )
-                self.assertEqual(self.module["environment"]()["ANDROID_CLI_APKSIM"], "1")
+            with self.subTest(native=native), patch.dict(os.environ, native), patch("shutil.which") as which:
+                self.assertEqual(module["command"](["version"]), [built, "version"])
+                self.assertNotIn("ANDROID_CLI_APKSIM", module["environment"]())
+                which.assert_not_called()
+
+    def test_empty_selection_uses_the_default_engine(self):
+        os.environ["CAPDROID_ENGINE"] = ""
+        root, _ = self.copy_beside(["engine/bin/capdroid-engine"])
+        self.assertEqual(os.environ["CAPDROID_ENGINE"], str(root / "engine/bin/capdroid-engine"))
+
+    def test_missing_default_engine_fails_without_fallback(self):
+        root, module = self.copy_beside()
+        stderr = io.StringIO()
+        with patch("subprocess.call") as called, patch("subprocess.run") as ran, contextlib.redirect_stderr(stderr):
+            self.assertEqual(module["main"](["raw", "--", "version"]), 1)
+            self.assertEqual(module["main"](["doctor"]), 1)
+            called.assert_not_called()
+            ran.assert_not_called()
+        self.assertIn(str(root / "engine/build/out/home/bin/capdroid-engine"), stderr.getvalue())
 
     def test_merged_child_environment(self):
         base = {"HOME": "/tmp/another-isolated-home", "ANDROID_CLI_APKSIM": "old", "DROIDSIM_ROOT": "/tmp/phone",
                 "DYLD_INSERT_LIBRARIES": "/tmp/bridge.dylib"}
+        # Only the legacy CLI opt-in goes. The phone's explicitly supplied bridge is required for cross-app IPC.
+        wanted = {"HOME": base["HOME"], "DROIDSIM_ROOT": base["DROIDSIM_ROOT"], "DYLD_INSERT_LIBRARIES": base["DYLD_INSERT_LIBRARIES"]}
         with patch.dict(os.environ, {"CAPDROID_ENGINE": NATIVE}):
-            self.assertEqual(
-                self.module["environment"](base),
-                # Native mode removes only the legacy CLI opt-in. The phone's
-                # explicitly supplied bridge is required for cross-app IPC.
-                {"HOME": base["HOME"], "DROIDSIM_ROOT": base["DROIDSIM_ROOT"],
-                 "DYLD_INSERT_LIBRARIES": base["DYLD_INSERT_LIBRARIES"]},
-            )
-        self.assertEqual(self.module["environment"](base), {**base, "ANDROID_CLI_APKSIM": "1"})
+            self.assertEqual(self.module["environment"](base), wanted)
+        self.assertEqual(self.module["environment"](base), wanted)
         self.assertEqual(base["ANDROID_CLI_APKSIM"], "old")
 
     def test_raw_preserves_native_failure_without_fallback(self):

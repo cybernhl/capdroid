@@ -964,7 +964,7 @@ final class Emulator: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     }
 
     @objc private func showAbout() {
-        let text = NSAttributedString(string: "Runs Android apps with apksim, a part of Google’s Android CLI.",
+        let text = NSAttributedString(string: "Runs Android apps with CapDroid’s own engine, built from the Android Open Source Project.",
                                       attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.labelColor])
         NSApp.orderFrontStandardAboutPanel(options: [.credits: text])
         NSApp.activate(ignoringOtherApps: true)

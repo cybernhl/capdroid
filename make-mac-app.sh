@@ -4,9 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 APP="${CAPDROID_MENU_APP:-menubar/CapDroid.app}"
 SCREEN="${CAPDROID_SCREEN_APP:-CapDroid.app}"
+ENGINE="${CAPDROID_ENGINE_BUILD:-engine/build}/out/home"
+[ -x "$ENGINE/bin/capdroid-engine" ] || { echo "$ENGINE/bin/capdroid-engine is missing; build the engine first, see engine/README.md" >&2; exit 1; }
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Replace the files instead of overwriting them: macOS stops a signed program whose file changed in place.
-rm -rf "$APP/Contents/Resources/"{capdroid,launcher.apk,CapDroid.app} "$APP/Contents/MacOS/"*
+rm -rf "$APP/Contents/Resources/"{capdroid,launcher.apk,CapDroid.app,engine} "$APP/Contents/MacOS/"*
 cp -R LICENSE NOTICE capdroid launcher.apk icon/built/AppIcon.icns icon/built/Assets.car "$APP/Contents/Resources/"
 cp -R "$SCREEN" "$APP/Contents/Resources/CapDroid.app"
 for library in libvulkan.so libcamera2ndk.so; do   # Android does not load them if they are writable
@@ -40,9 +42,7 @@ P
 # A release built on GitHub has a number of its own, see .github/workflows/release.yml.
 [ -z "${CAPDROID_VERSION:-}" ] || plutil -replace CFBundleShortVersionString -string "$CAPDROID_VERSION" "$APP/Contents/Info.plist"
 swiftc -O -swift-version 5 -target arm64-apple-macos14 ${SWIFT_FLAGS:-} menubar/main.swift menubar/Updates.swift -o "$APP/Contents/MacOS/capdroid-menu"
-if [ "${CAPDROID_PACK_ENGINE:-0}" = 1 ]; then
-  # ART boot images contain absolute paths. Build for the final bundle location.
-  python3 -B engine/pack.py "$APP/Contents/Resources/engine"
-fi
+# ART boot images contain absolute paths. Build for the final bundle location.
+python3 -B engine/pack.py "$APP/Contents/Resources/engine" "${CAPDROID_ENGINE_PLACE:-$APP/Contents/Resources/engine}"
 codesign --force --sign - "$APP" 2>/dev/null  # "Open at Login" needs a signed app
 echo "built $APP"

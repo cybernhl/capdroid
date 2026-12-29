@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""capdroid: run, drive and smoke-test Android APKs on the desktop with Google's apksim.
+"""capdroid: run, drive and smoke-test Android APKs on the desktop with CapDroid's own engine.
 
-Contains no Google code. It drives the apksim runtime that the Android CLI
-downloads, through the CLI's own command (ANDROID_CLI_APKSIM=1 android apksim).
-Needs: Python 3.9+, the Android CLI, and macOS arm64 or Linux x86_64.
+It drives capdroid-engine, which runs Android apps with a runtime built from AOSP. See engine/README.md.
+Needs: Python 3.9+, a built or packed engine, and macOS arm64.
 """
 import argparse
 import contextlib
@@ -17,7 +16,6 @@ import mimetypes
 import os
 import pwd
 import re
-import select
 import shlex
 import shutil
 import signal
@@ -33,10 +31,14 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-# CapDroid's own engine, if this copy of CapDroid comes with it (engine/pack.py). All that is started from here gets it from the environment.
-OWN_ENGINE = Path(__file__).resolve().parent / "engine/bin/capdroid-engine"
-if OWN_ENGINE.is_file():
-    os.environ.setdefault("CAPDROID_ENGINE", str(OWN_ENGINE))
+# CapDroid's own engine: the one packed with this copy (engine/pack.py), or else the one built in this checkout.
+# CAPDROID_ENGINE names another. All that is started from here gets it from the environment.
+ENGINE_FOLDER = Path(__file__).resolve().parent / "engine"
+OWN_ENGINE = ENGINE_FOLDER / "bin/capdroid-engine"
+if not OWN_ENGINE.is_file():
+    OWN_ENGINE = Path(os.environ.get("CAPDROID_ENGINE_BUILD") or ENGINE_FOLDER / "build").resolve() / "out/home/bin/capdroid-engine"
+if not os.environ.get("CAPDROID_ENGINE"):
+    os.environ["CAPDROID_ENGINE"] = str(OWN_ENGINE)
 
 PREFIX = "apkbox-"
 SMOKE_PREFIX = PREFIX + "smoke-"
@@ -48,7 +50,6 @@ MICROG_PACKAGES = ("com.google.android.gms", "com.android.vending")
 HOME = Path(os.environ.get("APKBOX_HOME", Path.home() / ".apkbox"))
 NUMBER = int(os.environ.get("APKBOX_PHONE", 1))  # more phones can be open: see phone_environment()
 FIRST_HOME = Path(os.environ.get("APKBOX_FIRST", HOME))
-TESTED_CLI = "1.1.17205650"  # the last version of the Android CLI that all tests passed with: bridge/test/cli/check.py
 RUNS = Path(os.environ.get("DROIDSIM_ROOT", Path.home() / ".apksim")) / "run"   # apksim's sandboxes
 CODE = HOME / "code"    # the apps' unpacked program code, for loader.c
 QUIET_SECONDS = 30
@@ -63,29 +64,24 @@ class Error(Exception):
     pass
 
 
-# --- talking to apksim -------------------------------------------------------
+# --- talking to the engine ---------------------------------------------------
+
+def engine():
+    return os.environ.get("CAPDROID_ENGINE") or str(OWN_ENGINE)
+
 
 def command(args):
-    native = os.environ.get("CAPDROID_ENGINE")
-    if native:
-        return [native, *map(str, args)]
-    # Apps started from Finder get a bare PATH, so also look where the CLI is usually installed.
-    places = os.pathsep.join([os.environ.get("PATH", ""), str(Path.home() / ".local/bin"),
-                              "/opt/homebrew/bin", "/usr/local/bin"])
-    cli = os.environ.get("APKBOX_ANDROID") or shutil.which("android", path=places)
-    if not cli:
-        raise Error("Google's Android CLI (the android command) is not installed. CapDroid needs it. "
-                    "Get it from https://developer.android.com/tools/agents/android-cli/download")
-    return [cli, "apksim", "--", *map(str, args)]
+    native = engine()
+    if native == str(OWN_ENGINE) and not OWN_ENGINE.is_file():
+        raise Error(f"CapDroid's engine is missing at {OWN_ENGINE}. Build it (see engine/README.md), "
+                    "or set CAPDROID_ENGINE to a capdroid-engine")
+    return [native, *map(str, args)]
 
 
 def environment(base=None):
-    """Environment for the selected engine; never enable apksim in native mode."""
+    """Environment for the engine."""
     env = dict(os.environ if base is None else base)
-    if os.environ.get("CAPDROID_ENGINE"):
-        env.pop("ANDROID_CLI_APKSIM", None)
-    else:
-        env["ANDROID_CLI_APKSIM"] = "1"
+    env.pop("ANDROID_CLI_APKSIM", None)
     return env
 
 
@@ -102,15 +98,15 @@ def phone_environment(number):
 
 
 def call(*args, timeout=30, check=True):
-    """Run one apksim command and return the finished process."""
+    """Run one engine command and return the finished process."""
     try:
         done = subprocess.run(command(args), env=environment(), stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise Error(f"apksim {args[0]} did not answer within {timeout}s")
+        raise Error(f"engine {args[0]} did not answer within {timeout}s")
     if check and done.returncode:
         detail = (done.stderr.strip() or done.stdout.strip()).splitlines()
-        raise Error(detail[-1] if detail else f"apksim {args[0]} failed ({done.returncode})")
+        raise Error(detail[-1] if detail else f"engine {args[0]} failed ({done.returncode})")
     return done
 
 
@@ -164,70 +160,33 @@ def launch_args(apk, instance, profile=None, fresh=False, headless=False, extra=
 
 
 class Run:
-    """A running apksim command, used like a Popen.
-
-    The android command starts apksim, and then only waits for it to end. That takes about 90 MB each time, so it is ended once
-    apksim has started. apksim goes on without it, and macOS tells how it ended.
-    """
+    """A running engine command, used like a Popen."""
     LIB = ctypes.CDLL(None)
-    NOTE_EXITSTATUS = 0x04000000
-    SETTLED = 5     # seconds. While it starts, apksim checks that android started it
 
     def __init__(self, args, **options):
         self.helper = subprocess.Popen(command(args), stdin=subprocess.DEVNULL, start_new_session=True, **options)
-        self.pid = self.helper.pid      # also the number of the process group, which stays
+        self.pid = self.child = self.helper.pid     # the engine becomes the app's process; this is also its process group
         self.stdout = self.helper.stdout
-        self.child = self.returncode = None
+        self.returncode = None
         self.over = threading.Event()
         threading.Thread(target=self.follow, daemon=True).start()
 
-    def apksim(self):
-        """The process that android started, once it is apksim. CapDroid's own engine is the process itself."""
-        if os.environ.get("CAPDROID_ENGINE"):
-            self.child = self.pid
-            return None
-        pids, path = (ctypes.c_int * 16)(), ctypes.create_string_buffer(4096)
-        for pid in pids[:max(0, self.LIB.proc_listchildpids(self.helper.pid, pids, ctypes.sizeof(pids)))]:
-            if self.LIB.proc_pidpath(pid, path, len(path)) > 0 and b"/apksim/" in path.value:
-                return pid
-        return None
-
     def follow(self):
-        try:
-            code = self.watch()
-        except OSError:
-            code = None
-        self.returncode = self.helper.wait() if code is None else code
+        self.returncode = self.helper.wait()
         self.over.set()
-
-    def watch(self):
-        while (child := self.apksim()) is None:
-            if self.helper.poll() is not None:
-                return None
-            time.sleep(0.05)
-        with contextlib.closing(select.kqueue()) as queue:
-            queue.control([select.kevent(child, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT | self.NOTE_EXITSTATUS)], 0)
-            self.child = child
-            events = queue.control([], 1, self.SETTLED)
-            if not events:
-                self.helper.kill()
-            self.helper.wait()
-            while not events:
-                events = queue.control([], 1)
-            return os.waitstatus_to_exitcode(events[0].data)
 
     def poll(self):
         return self.returncode if self.over.is_set() else None
 
     def wait(self, timeout=None):
         if not self.over.wait(timeout):
-            raise subprocess.TimeoutExpired("apksim", timeout)
+            raise subprocess.TimeoutExpired("capdroid-engine", timeout)
         return self.returncode
 
     def send_signal(self, number):
         if self.poll() is None:
             with contextlib.suppress(ProcessLookupError):
-                os.kill(self.child, number) if self.child else os.killpg(self.pid, number)
+                os.kill(self.pid, number)
 
     def terminate(self):
         self.send_signal(signal.SIGTERM)
@@ -247,9 +206,7 @@ def kernel(name):
 def launch(args, log_path, settings=None):
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "wb") as log:
-        env = {**environment(), **(settings or {})}
-        if os.environ.get("CAPDROID_ENGINE"):
-            env = environment(env)
+        env = environment({**os.environ, **(settings or {})})
         return Run(args, env=env, stdout=log, stderr=subprocess.STDOUT)
 
 
@@ -361,7 +318,7 @@ def mac_report(pids, since, seconds=5):
     folder = Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/Logs/DiagnosticReports"
     end = time.monotonic() + seconds    # macOS writes it a moment later
     while True:
-        for file in [*folder.glob("apksim*.ips"), *folder.glob("android*.ips")]:
+        for file in [*folder.glob("capdroid-engine*.ips"), *folder.glob("dalvikvm*.ips")]:
             try:
                 if file.stat().st_mtime < since:
                     continue
@@ -412,7 +369,8 @@ def about_this_mac():
         lines.append(f"macOS {ask('sw_vers', '-productVersion')} ({ask('sw_vers', '-buildVersion')}), {ask('sysctl', '-n', 'hw.model')}, "
                      f"{ask('sysctl', '-n', 'machdep.cpu.brand_string')}")
     with contextlib.suppress(Error):
-        lines.append("Android CLI " + ask(command([])[0], "--version"))
+        if version := ask(*command(["version"])):
+            lines.append(version)
     return lines
 
 
@@ -2831,8 +2789,10 @@ class Home:
         with self.relaying:
             if not self.relay and not self.stopping and read_config().get("ownCertificate", True):
                 try:
-                    built_in = max((Path.home() / ".android/cli/packs").glob("*/apksim/lib/apksim/sysroot/apex/com.android.conscrypt/cacerts"),
-                                   key=lambda folder: folder.stat().st_mtime)
+                    runtime = Path(os.environ.get("CAPDROID_ENGINE_HOME") or Path(engine()).resolve().parent.parent)
+                    built_in = runtime / "system/etc/security/cacerts"
+                    if not built_in.is_dir():
+                        raise Error(f"no built-in certificates at {built_in}")
                     dial = Path(__file__).resolve().parent / "CapDroid.app/Contents/MacOS/capdroid-dial"
                     self.relay = load_module("relay").Relay(HOME / "authority", lambda: (built_in, CERTS), dial,
                                                             lambda text: print(f"capdroid: {text}", flush=True))
@@ -3171,7 +3131,7 @@ class Home:
 
     def listen(self, process):
         """Read the launcher's requests from its log. CapDroid's own engine keeps the lines of earlier runs, which count no more."""
-        args = ["logcat", "--instance", HOME_INSTANCE, "-f", *([f"--pid={process.pid}"] if os.environ.get("CAPDROID_ENGINE") else []), "ApkboxHome:I", "*:S"]
+        args = ["logcat", "--instance", HOME_INSTANCE, "-f", f"--pid={process.pid}", "ApkboxHome:I", "*:S"]
         follow = Run(args, env=environment(), text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         (self.folder / "logcat.pid").write_text(str(follow.pid))
         for line in follow.stdout:
@@ -3402,7 +3362,7 @@ class Home:
             if log.exists() and "library load disallowed by system policy" in log.read_text(errors="replace"):
                 raise Error("macOS blocked a part of CapDroid, because it was downloaded and is not registered with Apple. Allow it in "
                             "System Settings > Privacy & Security, with Open Anyway")
-            raise self.home_problem(code, log, {process.pid, process.child or process.pid}, began)
+            raise self.home_problem(code, log, {process.pid}, began)
 
 
     @staticmethod
@@ -3636,31 +3596,9 @@ def cmd_permissions(o):
         print(f"{name.removeprefix('android.permission.'):32} {module.SHOWN.get(state, 'asks')}")
 
 
-def about_version(said):
-    """What `android --version` said, and how that compares with the version CapDroid was tested with."""
-    found = re.search(r"\d+(\.\d+)+", said)
-    if not found:
-        return f"unknown (CapDroid was tested with {TESTED_CLI})"
-    number = lambda version: [int(each) for each in version.split(".")]
-    mine, tested = number(found[0]), number(TESTED_CLI)
-    if mine == tested:
-        return f"{found[0]}, which CapDroid was tested with"
-    if mine > tested:
-        return f"{found[0]}, NEWER than {TESTED_CLI}, the last one CapDroid was tested with. If something does not work, this may be why."
-    return f"{found[0]}, older than {TESTED_CLI}, which CapDroid was tested with. To update it: android update"
-
-
 def cmd_doctor(o):
-    native = os.environ.get("CAPDROID_ENGINE")
-    if native:
-        print("native engine:", native)
-        print("version:      ", call("version").stdout.strip())
-        return
-    cli = command([])[0]
-    print("android CLI:", cli)
-    said = subprocess.run([cli, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace").stdout
-    print("version:    ", about_version(said))
-    print("runtime:    ", call("version", timeout=600).stdout.strip())
+    print("native engine:", command([])[0])
+    print("version:      ", call("version").stdout.strip())
 
 
 def cmd_raw(o):
@@ -3669,7 +3607,7 @@ def cmd_raw(o):
 
 def parser():
     p = argparse.ArgumentParser(prog="capdroid", description="Run, drive and smoke-test Android APKs "
-                                "on the desktop, using Google's apksim runtime.")
+                                "on the desktop, using CapDroid's own engine.")
     p.add_argument("--phone", type=int, metavar="N", choices=range(1, 10), help="which phone, if you have more than one (default: 1)")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
 
@@ -3682,7 +3620,7 @@ def parser():
 
     for name, fn, text in (("run", cmd_run, "open an APK in a window until it closes"),
                            ("start", cmd_start, "start an APK in the background, ready to drive")):
-        c = add(name, fn, text + "; options after -- go to apksim")
+        c = add(name, fn, text + "; options after -- go to the engine")
         c.add_argument("apk")
         c.add_argument("-p", "--profile", help="phone, phone-small, foldable, tablet, tv, wear, auto or a JSON file")
         c.add_argument("--fresh", action="store_true", help="wipe this app's data first")
@@ -3763,8 +3701,8 @@ def parser():
     c.add_argument("-j", "--jobs", type=int, default=2, help="apps to run at once (default: 2)")
     c.add_argument("--settle", type=float, default=2, help="seconds to watch after the first frame")
     c.add_argument("--wait", type=float, default=60, help="seconds to wait for the first frame")
-    add("doctor", cmd_doctor, "check the Android CLI and apksim (downloads apksim on first use)", instance=False)
-    add("raw", cmd_raw, "pass everything after -- straight to apksim", instance=False)
+    add("doctor", cmd_doctor, "check that CapDroid's engine runs, and show its version", instance=False)
+    add("raw", cmd_raw, "pass everything after -- straight to the engine", instance=False)
     return p
 
 
@@ -3779,7 +3717,6 @@ def main(argv=None):
     o = p.parse_args(argv)
     if extra and o.cmd not in ("run", "start", "raw"):
         p.error(f"{o.cmd} takes no options after --")
-    native = os.environ.get("CAPDROID_ENGINE")
     if o.phone and o.phone != NUMBER:
         env = phone_environment(o.phone)
         if o.cmd != "home" and not Path(env["APKBOX_HOME"]).is_dir():
@@ -3792,9 +3729,7 @@ def main(argv=None):
         print(f"capdroid: {e}", file=sys.stderr)
         return 1
     except OSError as e:
-        if not native:
-            raise
-        print(f"capdroid: native engine {native!r}: {e}", file=sys.stderr)
+        print(f"capdroid: native engine {engine()!r}: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
