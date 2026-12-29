@@ -82,6 +82,8 @@ class InstalledPackages {
             app.deviceProtectedDataDir = new File(data.getParentFile().getParentFile(), "user_de/0/" + name).getPath();
             app.privateFlags = AppInfoUtils.appInfoPrivateFlags(p);
             app.privateFlagsExt = AppInfoUtils.appInfoPrivateFlagsExt(p, false);
+            // The WebView is part of the phone, but WebViewFactory still needs who signed it.
+            system = system || WebViewUpdate.PACKAGE.equals(name);
             app.flags = AppInfoUtils.appInfoFlags(p) | ApplicationInfo.FLAG_INSTALLED | (system ? ApplicationInfo.FLAG_SYSTEM : 0);
             app.enabled = true;
             app.seInfo = "default";
@@ -308,6 +310,10 @@ class InstalledPackages {
         Pkg app = apps.get(part.getPackageName());
         if (app == null || !part.getClassName().isEmpty() && app.parts.values().stream().noneMatch(m -> m.containsKey(part.getClassName()))) {
             throw new IllegalArgumentException("Component class " + part.getClassName() + " does not exist in " + part.getPackageName());
+        }
+        if (WebViewUpdate.PACKAGE.equals(part.getPackageName()) && part.getClassName().isEmpty()
+                && state != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && state != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+            throw new SecurityException("Cannot disable a protected package: " + WebViewUpdate.PACKAGE);
         }
         if (state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) {
             enabled.remove(part);

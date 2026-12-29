@@ -16,8 +16,14 @@ use std::{
 };
 
 pub const SDK: i32 = 37;
+/// The system's WebView. Every instance has the engine's own, and nobody can remove or replace it.
+pub const WEBVIEW: &str = "com.android.webview";
 const STORAGE: &str = "INSTALL_FAILED_INSUFFICIENT_STORAGE";
 const INTERNAL: &str = "INSTALL_FAILED_INTERNAL_ERROR";
+
+pub fn kept_webview() -> Problem {
+    ("DELETE_FAILED_INTERNAL_ERROR", format!("{WEBVIEW} belongs to the phone itself and cannot be uninstalled"))
+}
 
 pub struct Instance {
     pub name: String,
@@ -85,14 +91,37 @@ impl Instance {
         Ok(())
     }
 
-    /// Puts the system's WebView in this instance, once. Apps load it from there.
+    /// Puts the system's WebView in this instance, or brings it up to date. Apps load it from there.
     pub fn ensure_webview(&self, apk: &Path) -> Result<(), String> {
-        if !self.app("com.android.webview").join("base.apk").is_file() {
-            self.install(apk).map_err(|(_, why)| why)?;
+        let failed = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
+        let support = apk.with_file_name("libwebviewchromium_plat_support.so");
+        if !apk.is_file() {
+            return Err(format!("the engine's WebView is missing at {}", apk.display()));
+        }
+        if !support.is_file() {
+            return Err(format!("the engine's WebView needs {}", support.display()));
+        }
+        let carried = fs::metadata(apk).map_err(|e| failed(apk, e))?;
+        let changed = carried.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
+        let stamp = format!("{} {:x}", carried.len(), changed.as_nanos());
+        let here = self.app(WEBVIEW);
+        let same_size = fs::metadata(here.join("base.apk")).is_ok_and(|m| m.len() == carried.len());
+        let current = match fs::read_to_string(here.join("bundled")) {
+            Ok(old) => same_size && old == stamp,
+            // Installed by an earlier engine that did not note which one it was
+            Err(_) => same_size,
+        };
+        // A side process borrows the apps of a running one, and leaves its WebView as it is.
+        let borrowed = self.path.join("data/app").is_symlink() && here.join("base.apk").is_file();
+        if !current && !borrowed {
+            self.install_as(apk, true).map_err(|(_, why)| why)?;
+        }
+        let noted = self.app(WEBVIEW).join("bundled");
+        if !borrowed && fs::read_to_string(&noted).ok().as_deref() != Some(stamp.as_str()) {
+            fs::write(&noted, &stamp).map_err(|e| failed(&noted, e))?;
         }
         // The Chromium APK does not carry this one: a phone has it in /system, and WebView loads it by name.
-        let support = apk.with_file_name("libwebviewchromium_plat_support.so");
-        let into = self.app("com.android.webview").join("lib/arm64/libwebviewchromium_plat_support.so");
+        let into = self.app(WEBVIEW).join("lib/arm64/libwebviewchromium_plat_support.so");
         fs::create_dir_all(into.parent().unwrap()).map_err(|e| e.to_string())?;
         fs::copy(&support, &into).map_err(|e| format!("{}: {e}", support.display()))?;
         Ok(())
@@ -119,6 +148,9 @@ impl Instance {
     }
 
     pub fn uninstall(&self, package: &str) -> Result<(), Problem> {
+        if package == WEBVIEW {
+            return Err(kept_webview());
+        }
         if !apk::valid_name(package) || !self.app(package).is_dir() {
             return Err(("DELETE_FAILED_INTERNAL_ERROR", format!("{package} is not installed")));
         }
@@ -133,6 +165,10 @@ impl Instance {
 
     /// Installs an APK, or a folder with all parts of one app. The app that was there is replaced only once the new one is complete.
     pub fn install(&self, from: &Path) -> Result<Apk, Problem> {
+        self.install_as(from, false)
+    }
+
+    fn install_as(&self, from: &Path, bundled: bool) -> Result<Apk, Problem> {
         let mut files = Vec::new();
         if from.is_dir() {
             for entry in fs::read_dir(from).map_err(|e| (INTERNAL, e.to_string()))?.flatten() {
@@ -152,6 +188,12 @@ impl Instance {
         let base = parts.iter().position(|p| p.1.split.is_none()).ok_or(("INSTALL_FAILED_MISSING_SPLIT", "the main APK is missing".to_string()))?;
         parts.swap(0, base);
         let app = parts[0].1.clone();
+        if app.package == WEBVIEW && !bundled {
+            return Err(("INSTALL_FAILED_INVALID_APK", format!("{WEBVIEW} belongs to the phone itself")));
+        }
+        if bundled && app.package != WEBVIEW {
+            return Err(("INSTALL_FAILED_INVALID_APK", format!("{} is {}, not {WEBVIEW}", from.display(), app.package)));
+        }
         let mut names = std::collections::BTreeSet::new();
         for (file, part, _) in &parts {
             if part.package != app.package || part.version != app.version || !names.insert(&part.split) {
@@ -168,7 +210,7 @@ impl Instance {
             return Err(("INSTALL_FAILED_OLDER_SDK", format!("{} needs Android {}, this is {SDK}", app.package, app.min_sdk)));
         }
         let before = self.app(&app.package);
-        if let Ok((old, _)) = apk::read(&before.join("base.apk")) {
+        if let Ok((old, _)) = apk::read(&before.join("base.apk")) && !bundled {
             if old.signers != app.signers {
                 return Err(("INSTALL_FAILED_UPDATE_INCOMPATIBLE", format!("the installed {} has another signature", app.package)));
             }

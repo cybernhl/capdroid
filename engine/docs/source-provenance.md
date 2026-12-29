@@ -219,3 +219,12 @@ working ART port, REA provider, or APK compatibility until measured.
 Relevant public source documentation: [ART runtime overview](https://source.android.com/docs/core/runtime),
 [AOSP licenses](https://source.android.com/docs/setup/about/licenses), and
 [ART upstream](https://android.googlesource.com/platform/art/).
+
+## Bundled WebView
+
+`engine/app/webview.py` fetches `145.0.7632.218/arm64/webview.apk` from
+[external/chromium-webview](https://android.googlesource.com/platform/external/chromium-webview/)
+at commit `04e0e02c9aac0d05b99d2c20c19b74b5b3577728` (SHA-256
+`15061a7c42ec4a84aedf8c091b9bb6b9ef32b2dab3b2e95ef3282f366681753b`). AOSP marks it
+as a NOTICE license, and it is built from Chromium sources. The Chromium BSD-3-Clause
+license in `engine/app/webview-LICENSE` ships beside the APK.

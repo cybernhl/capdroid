@@ -605,7 +605,8 @@ def cmd_smoke(o):
 # --- home screen -------------------------------------------------------------
 
 # CapDroid's own engine puts its WebView and keyboard into every sandbox: parts of the phone there, not apps of the user's.
-ENGINE_PARTS = ("com.android.webview", "com.google.android.inputmethod.latin")
+WEBVIEW_PACKAGE = "com.android.webview"   # part of every engine, and cannot be uninstalled or replaced
+ENGINE_PARTS = (WEBVIEW_PACKAGE, "com.google.android.inputmethod.latin")
 
 
 def installed_apps():
@@ -2364,7 +2365,7 @@ class Home:
         self.installer = load_module("installer").Installer(
             self.folder / "install", installed_apps, lambda *args: call(*args, timeout=600, check=False), self.end_for_installer,
             self.sheet_changed, lambda instance: instance in (self.front, self.over), self.tell_news,
-            lambda: (HOME_PACKAGE, SETTINGS_PACKAGE, *(MICROG_PACKAGES if self.uses_microg else ())))
+            lambda: (HOME_PACKAGE, SETTINGS_PACKAGE, WEBVIEW_PACKAGE, *(MICROG_PACKAGES if self.uses_microg else ())))
 
     def end_for_installer(self, key, for_good):
         instance = key.split("/")[0]
@@ -3527,7 +3528,7 @@ def own_installer(folder):
         if alive(key.split("/")[0]):
             raise Error(f"{key.split('/')[1]} is running; close it first")
     return load_module("installer").Installer(folder, installed_apps, lambda *args: call(*args, timeout=600, check=False), stop,
-                                              own=lambda: (HOME_PACKAGE, SETTINGS_PACKAGE, *(MICROG_PACKAGES if wants_microg(read_config()) else ())))
+                                              own=lambda: (HOME_PACKAGE, SETTINGS_PACKAGE, WEBVIEW_PACKAGE, *(MICROG_PACKAGES if wants_microg(read_config()) else ())))
 
 
 def cmd_add(o):
@@ -3558,6 +3559,8 @@ def cmd_offer(o):
 
 
 def cmd_remove(o):
+    if o.package.split("/")[-1] == WEBVIEW_PACKAGE:
+        raise Error(f"{WEBVIEW_PACKAGE} belongs to the phone itself and cannot be uninstalled")
     keys = sorted(k for k, a in installed_apps().items() if o.package in (k, a["package"]))
     if not keys:
         raise Error(f"{o.package} is not installed")
