@@ -380,6 +380,6 @@ final class Credentials {
             fill.putExtra(CredentialProviderService.EXTRA_GET_CREDENTIAL_REQUEST,
                     new android.service.credentials.GetCredentialRequest(identity(caller), java.util.Collections.singletonList(option)));
         }
-        return Pending.sendCredential(entry.pending, fill, caller, asking, result, task);
+        return Pending.sendCredential(entry.pending, fill, caller, asking, result, task, option);
     }
 }
