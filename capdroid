@@ -2792,12 +2792,12 @@ class Home:
         """As on Android: nothing of the app is left, and it does not run again by itself, unless its files are only being replaced."""
         instance = key.split("/")[0]
         self.close(instance)
-        if self.board:
-            self.sides.end(instance)
         with self.waking:
             process = self.quiet.pop(key, None)
             if process:
                 self.stop(process, instance)
+            elif self.board:
+                self.sides.end(instance)
             self.forget_files(instance, all=for_good)
             if for_good and self.events:
                 self.events.stop(key)
@@ -3165,8 +3165,6 @@ class Home:
             return self.message
 
     def stop(self, process, instance):
-        if self.board:
-            self.sides.end(instance)
         if process.poll() is None:
             self.closing.add(instance)
             try:
@@ -3180,6 +3178,8 @@ class Home:
                 process.kill()
             finally:
                 self.closing.discard(instance)
+        if self.board:
+            self.sides.end(instance)
 
     def close(self, instance):
         for key in [k for k in list(self.kept) if k.split("/")[0] == instance]:
@@ -3399,7 +3399,6 @@ class Home:
                 self.adb.stop()
             if self.board:
                 self.board.stop()
-                self.sides.end()
             self.stopping = True
             if self.relay:
                 self.relay.close()
@@ -3411,6 +3410,8 @@ class Home:
             ending += [(p, instance) for instance, p in list(self.microg.items())]
             with ThreadPoolExecutor(max_workers=8) as pool:
                 list(pool.map(lambda e: self.stop(*e), ending))
+            if self.board:
+                self.sides.end()
             if self.screen:
                 if self.screen.poll() is None:
                     try:

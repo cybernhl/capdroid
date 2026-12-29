@@ -248,7 +248,7 @@ final class Hooks {
             }
             case "unbindService": {
                 if (Side.unbind(method, activities, args)) return true;
-                if (Elsewhere.unbind(args)) return true;
+                if (Elsewhere.unbind(method, activities, args)) return true;
                 Connection it;
                 synchronized (connections) {
                     it = connections.remove(((IInterface) args[0]).asBinder());

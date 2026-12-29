@@ -126,7 +126,7 @@ class Sides:
                 (self.bus / str(number)).write_text(package)
                 (self.bus / f"{number}.process").write_text(name)
                 settings = {k: v for k, v in self.settings_for(instance).items() if k not in ("APKBOX_INSTANCE", "APKBOX_PHOTOS")}
-                settings.update(CAPDROID_PROCESS=name, APKBOX_PROCESS_NUMBER=str(number), APKBOX_PROCESS_INSTANCE=instance, APKBOX_REST="1",
+                settings.update(CAPDROID_PROCESS=name, APKBOX_PROCESS_NUMBER=str(number), APKBOX_PROCESS_INSTANCE=instance,
                                 DROIDSIM_ROOT=str(self.folder), DROIDSIM_CACHE_DIR=os.environ.get("DROIDSIM_CACHE_DIR", str(Path.home() / ".apksim/cache")))
                 # Same uid the app already has. The copied uid file makes ProcessIdentity agree; this keeps them equal if the copy is late.
                 if uid.is_file():

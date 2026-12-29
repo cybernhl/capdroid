@@ -143,7 +143,7 @@ final class Elsewhere {
         }
     }
 
-    static boolean unbind(Object[] args) {
+    static boolean unbind(Method method, Object real, Object[] args) {
         IBinder key = ((IInterface) args[0]).asBinder();
         Client client = null;
         Link link = null;
@@ -157,7 +157,7 @@ final class Elsewhere {
             }
         }
         if (client == null) return false;
-        if (client.inside) Hidden.invoke(client.method, client.real, client.args);
+        if (client.inside) Hidden.invoke(method, real, args);
         else if (link != null) {
             Link to = link;
             IBinder token = client.token;

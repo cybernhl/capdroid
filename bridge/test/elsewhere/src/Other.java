@@ -12,7 +12,18 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 public final class Other extends Service {
+    static volatile boolean bound, unbound;
+
+    @Override public boolean onUnbind(Intent intent) {
+        bound = false;
+        unbound = true;
+        android.util.Log.i("ELSEWHERE", "other unbound");
+        return super.onUnbind(intent);
+    }
+
     @Override public IBinder onBind(Intent intent) {
+        bound = true;
+        unbound = false;
         return new Binder() {
             @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws android.os.RemoteException {
                 if (code == 1) {

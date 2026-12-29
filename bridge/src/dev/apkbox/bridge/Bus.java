@@ -46,6 +46,15 @@ final class Bus {
     }
 
     String appOf(int uid) { return uid < FIRST ? "" : read(new File(folder, "" + uid)); }
+
+    /** The uid this name already has, or 0. */
+    private int known(String app) {
+        try {
+            return uidOf(app, false);
+        } catch (IOException e) {
+            return 0;
+        }
+    }
     int uid() { return uid; }
 
     /** The uid of an app, which it gets here if it never ran. */
@@ -128,9 +137,13 @@ final class Bus {
             Sockets.close(fd);
             return;
         }
-        Link link = new Link(fd, app, java.nio.ByteBuffer.wrap(hello).getInt());
+        int caller = java.nio.ByteBuffer.wrap(hello).getInt();
+        int owner = known(app);
+        // A companion shares the app's package, but it is not the process other apps should keep calling.
+        boolean companion = owner != 0 && caller != owner && app.equals(read(new File(folder, "" + caller)));
+        Link link = new Link(fd, app, companion ? owner : caller);
         synchronized (links) {
-            links.putIfAbsent(app, link); // both may call at once; then each uses its own
+            if (!companion) links.putIfAbsent(app, link); // both may call at once; then each uses its own
         }
         link.run();
     }
@@ -172,9 +185,16 @@ final class Bus {
             Sockets.close(fd);
             return null;
         }
-        // The other end is this app. Desk and the package hooks treat the peer as a package.
-        String peer = Hidden.self();
-        Link link = new Link(fd, peer == null || peer.isEmpty() ? name : peer, number);
+        // An isolated process keeps its own name. A companion is this app, and callers see the app's uid.
+        String peer = name;
+        int seen = number;
+        String self = Hidden.self();
+        if (Elsewhere.NAME != null || (self != null && self.equals(appOf(number)) && !name.equals(self))) {
+            if (self != null && !self.isEmpty()) peer = self;
+            int owner = self == null ? 0 : known(self);
+            if (owner != 0) seen = owner;
+        }
+        Link link = new Link(fd, peer, seen);
         link.run();
         return link;
     }

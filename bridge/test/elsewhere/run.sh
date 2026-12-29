@@ -19,7 +19,7 @@ javac -nowarn -Xlint:-options --release 17 -cp "$JAR" -d "$B/c" src/*.java || ex
 "$BT/apksigner" sign --v4-signing-enabled false --ks ../../../launcher/debug.keystore --ks-pass pass:android --out "$B/elsewhere.apk" "$B/a.apk" || exit 1
 "$CAPDROID_ENGINE" install --instance "$N" "$B/elsewhere.apk" >/dev/null || exit 1
 code=0
-APKBOX_BUS="$B/b0" DYLD_INSERT_LIBRARIES="$PWD/../../bridge.dylib" "$CAPDROID_ENGINE" run "$B/elsewhere.apk" --instance "$N-0" --headless --timeout 20 -- --ez alone true > "$B/alone.log" 2>&1 &
+APKBOX_BUS="$B/b0" DYLD_INSERT_LIBRARIES="$PWD/../../bridge.dylib" "$CAPDROID_ENGINE" run "$B/elsewhere.apk" --instance "$N-0" --headless --timeout 30 -- --ez alone true > "$B/alone.log" 2>&1 &
 /usr/bin/python3 phone.py "$B" "$N" > "$B/result" 2>&1 || code=1
 wait
 cat "$B/result"
