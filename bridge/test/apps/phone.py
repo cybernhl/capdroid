@@ -23,7 +23,9 @@ ONE, TWO, THREE = APPS
 bus = folder / f"b{number}"
 opened, failures, processes = [], 0, {}
 front = None
-ENGINE = [os.environ["CAPDROID_ENGINE"]] if os.environ.get("CAPDROID_ENGINE") else ["android", "apksim", "--"]
+sys.path.insert(0, str(HERE.parent))
+from engine import engine as engine_bin  # noqa: E402
+ENGINE = [engine_bin()]
 
 
 def sim(*args, **more):
@@ -33,10 +35,9 @@ def sim(*args, **more):
 def start(id, *args, **env):
     app = APPS[id]
     log = open(folder / f"{app['instance']}.log", "a")
-    settings = dict(os.environ, ANDROID_CLI_APKSIM="1", APKBOX_BUS=str(bus), DYLD_INSERT_LIBRARIES=str(HERE.parent.parent / "bridge.dylib"),
+    settings = dict(os.environ, APKBOX_BUS=str(bus), DYLD_INSERT_LIBRARIES=str(HERE.parent.parent / "bridge.dylib"),
                     APKBOX_REST="2", APKBOX_DOWNLOADS=str(folder / "saved"), DROIDSIM_URL_OPENER="/usr/bin/false", **env)
-    if os.environ.get("CAPDROID_ENGINE"):
-        settings.pop("ANDROID_CLI_APKSIM", None)
+    settings.pop("ANDROID_CLI_APKSIM", None)
     processes[id] = subprocess.Popen([*ENGINE, "run", app["package"], "--instance", app["instance"], "--headless", "--timeout", "55", *args],
                                      stdout=log, stderr=subprocess.STDOUT, env=settings)
 

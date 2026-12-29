@@ -736,6 +736,9 @@ change(OJ + "net_util.c",   # here IPv4 and IPv6 are AF_INET and AF_INET6 of mac
 # A write to a connection that the other end has closed, a debugger's for one, must only fail. Blocking the signal is enough on Linux;
 # macOS hands it to any thread that does not block it, and the app ends.
 change("art/runtime/runtime_common.cc", ("  rc += sigaction(SIGPIPE, &action, oldact);\n", "  signal(SIGPIPE, SIG_IGN);\n"))
+# The platform SDK and this module both declare framework-ondeviceintelligence. The engine compiles the platform copy.
+change("packages/modules/NeuralNetworks/framework/Android.bp",
+       ('    name: "framework-ondeviceintelligence",', '    name: "framework-ondeviceintelligence-disabled",'))
 
 if wrong:
     sys.exit("\n".join(wrong))

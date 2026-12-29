@@ -3,18 +3,14 @@
 #   run.sh         with the bridge      run.sh plain   only apksim, to see what it does by itself (takes minutes)
 set -uo pipefail
 cd "$(dirname "$0")"
+. ../engine.sh
 SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"; BT="$SDK/build-tools/36.0.0"; JAR="$SDK/platforms/android-36/android.jar"
 JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home 2>/dev/null || echo "/Applications/Android Studio.app/Contents/jbr/Contents/Home")}"
-export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH" ANDROID_CLI_APKSIM=1
+export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
 B="$(mktemp -d /tmp/apkbox-atonce.XXXXXX)"; N="atonce-t$$"
-if [ -n "${CAPDROID_ENGINE:-}" ]; then
-  engine=("$CAPDROID_ENGINE")
-  export DROIDSIM_ROOT="$B/runs"
-  unset ANDROID_CLI_APKSIM
-else
-  engine=(android apksim --)
-fi
-clean() { "${engine[@]}" ctl "$N" quit >/dev/null 2>&1; wait; "${engine[@]}" reset "$N" >/dev/null 2>&1; rm -f "${DROIDSIM_ROOT:-$HOME/.apksim}"/run/"$N"/.lock; rmdir "${DROIDSIM_ROOT:-$HOME/.apksim}"/run/"$N" 2>/dev/null; rm -rf "${B:?}"; }
+engine=("$CAPDROID_ENGINE")
+export DROIDSIM_ROOT="$B/runs"
+clean() { "${engine[@]}" ctl "$N" quit >/dev/null 2>&1; wait; "${engine[@]}" reset "$N" >/dev/null 2>&1; rm -f "$DROIDSIM_ROOT"/run/"$N"/.lock; rmdir "$DROIDSIM_ROOT"/run/"$N" 2>/dev/null; rm -rf "${B:?}"; }
 trap clean EXIT
 javac -nowarn -Xlint:-options --release 17 -cp "$JAR" -d "$B/c" src/atonce/*.java 2>&1 | grep -v ^Note
 "$BT/d8" --min-api 34 --lib "$JAR" --output "$B" $(find "$B/c" -name '*.class') || exit 1

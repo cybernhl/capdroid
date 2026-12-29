@@ -17,8 +17,8 @@ CapDroid's own engine runs one app per process, so every app on the phone is an 
 
 ## Building
 
-First [build the engine](../engine/README.md#building). `./capdroid` then finds it in `engine/build/out/home`, or where `CAPDROID_ENGINE` says.
-Without an engine, `capdroid` stops and says so.
+First [build the engine](../engine/README.md#building) with `engine/build.sh`. `./capdroid` then finds it in `engine/build/out/home`, or where `CAPDROID_ENGINE` says.
+Without an engine, `capdroid` stops and says so. That build always packs WebView through `engine/app/webview.py`. Gboard is not part of it.
 
 In a fresh clone, run these in this order; after a change, only what applies. It takes the Android SDK (platform 36,
 build-tools 36.0.0 and an NDK), a JDK (Android Studio's is found by itself) and Xcode's command line tools.
@@ -32,14 +32,20 @@ screen/build.sh        # the window
 ```
 
 On GitHub, `gh workflow run release.yml` does all this with the `main` branch and publishes the disk image as a release
-(`.github/workflows/release.yml`). That workflow does not build the engine yet, so `make-mac-app.sh` stops there. A push does not publish anything. The version is the one in `make-mac-app.sh` and the number of the run, for example 1.22.7.
+(`.github/workflows/release.yml`). A push does not publish anything. The version is the one in `make-mac-app.sh` and the number of the run, for example 1.22.7.
+
+The engine source tree is about 12 GB. A standard GitHub macOS runner has 14 GB of disk, which is not enough for a cold fetch and
+build. GitHub's cache is 10 GB, so it cannot hold that source tree either. The release workflow therefore builds the engine only
+when the runner has at least 20 GB free. Otherwise it stops and says so. A release from GitHub needs a runner with more disk, or a
+build folder already prepared on that machine. The build also needs Python 3.10 or newer.
 
 `icon/build.sh` compiles `icon/AppIcon.icon`; open it in Icon Composer to change the icon.
 
 ## Testing
 
-The tests start their own apps and leave your phone alone. Tests that go through `capdroid` use its own engine. Others still start
-Google's apksim directly with `android apksim`; `apps`, `atonce` and `microg` use CapDroid's engine when `CAPDROID_ENGINE` is set.
+The tests start their own apps and leave your phone alone. Every phone test uses CapDroid's engine: `CAPDROID_ENGINE`, or
+`engine/build/out/home/bin/capdroid-engine`. `bridge/test/engine.sh` fails if that executable is missing. Each suite sets
+`DROIDSIM_ROOT` to its own folder, so it does not touch `~/.apksim` or a phone that is already open.
 
 ```bash
 python3 -B -m unittest discover -s bridge/test/engine  # which engine capdroid uses, and microG's settings

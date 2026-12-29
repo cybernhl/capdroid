@@ -7,7 +7,9 @@ said, failed = 0, 0
 
 
 def lines(): return re.findall(r"FINGER *: : (.*)", Path(log).read_text(errors="replace"))
-def sim(*args): return subprocess.run(["android", "apksim", "--", *args], capture_output=True, text=True)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from engine import engine as engine_bin
+def sim(*args): return subprocess.run([engine_bin(), *args], capture_output=True, text=True)
 
 
 def views():

@@ -303,7 +303,8 @@ def processes(word):
 
 
 def stack(app):
-    return (Path.home() / f".apksim/run/{P}{app}/data/data/{P}{app}/.apkbox-stack").exists()
+    root = Path(os.environ.get("DROIDSIM_ROOT", Path.home() / ".apksim"))
+    return (root / f"run/{P}{app}/data/data/{P}{app}/.apkbox-stack").exists()
 
 
 def memory():
