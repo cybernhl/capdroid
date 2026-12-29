@@ -49,6 +49,23 @@ change("art/libartbase/base/casts.h",
         "  return static_cast<Dest>(dchecked_integral_cast<uint32_t>(bits == 0u ? bits : bits - ART_HEAP_BASE));"))
 change("art/libartbase/base/utils.h",
        ("  uintptr_t intp = reinterpret_cast<uintptr_t>(p);\n  DCHECK_LE(intp, 0xFFFFFFFFU);", "  uintptr_t intp = reinterpret_cast<uintptr_t>(p);\n  if (intp != 0u) intp -= ART_HEAP_BASE;\n  DCHECK_LE(intp, 0xFFFFFFFFU);"))
+# SmallPatternMatcher installs C++ functions as quick entry points. Object arguments
+# and results use the managed ABI (32-bit heap offsets), even on a 64-bit Mac.
+PATTERNS = "art/runtime/jit/small_pattern_matcher.cc"
+every(PATTERNS, "mirror::Object* obj", "uint32_t obj")
+every(PATTERNS, "mirror::Object* value", "uint32_t value")
+every(PATTERNS, "obj->", "reinterpret_cast32<mirror::Object*>(obj)->")
+every(PATTERNS, "static mirror::Object* Return", "static uint32_t Return")
+every(PATTERNS, """->SetFieldObject</* kTransactionActive */ false>(
+      MemberOffset(offset + sizeof(mirror::Object)), value);""",
+      """->SetFieldObject</* kTransactionActive */ false>(
+      MemberOffset(offset + sizeof(mirror::Object)), reinterpret_cast32<mirror::Object*>(value));""")
+change(PATTERNS,
+       ("return reinterpret_cast32<mirror::Object*>(obj)->GetFieldObject<mirror::Object>(MemberOffset(offset + sizeof(mirror::Object)));",
+        "return reinterpret_cast32<uint32_t>(reinterpret_cast32<mirror::Object*>(obj)->GetFieldObject<mirror::Object>(MemberOffset(offset + sizeof(mirror::Object))));"),
+       ("return cls->GetFieldObject<mirror::Object>(\n      MemberOffset(offset + first_field_offset.Int32Value()));",
+        "return reinterpret_cast32<uint32_t>(cls->GetFieldObject<mirror::Object>(\n      MemberOffset(offset + first_field_offset.Int32Value())));"))
+
 change("art/runtime/gc/heap.cc",
        ("static constexpr size_t kMinHeapAddress = 4 * KB;", "static constexpr size_t kMinHeapAddress = ART_HEAP_BASE + 4 * KB;"),
        ("4 * GB - kMinHeapAddress));", "4 * GB - 4 * KB));"))
