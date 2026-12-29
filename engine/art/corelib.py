@@ -142,7 +142,22 @@ def main():
         with zipfile.ZipFile(jar, "a") as z:
             for root, f in resources[p]:
                 z.write(root / f, f)
+            if p == "core-icu4j":
+                add_icu4j_data(z)
         print(jar, jar.stat().st_size)
+
+
+def add_icu4j_data(jar):
+    """Android's ICU4J reads its tables from android/icu, renamed from the ICU4J jars in the source tree."""
+    data = SRC / "external/icu/icu4j/main/shared/data"
+    for name in ("icudata.jar", "icutzdata.jar"):
+        source = data / name
+        if not source.is_file():
+            raise SystemExit(f"corelib.py: ICU4J data is missing at {source}")
+        with zipfile.ZipFile(source) as incoming:
+            for info in incoming.infolist():
+                if info.filename.startswith("com/ibm/icu/") and not info.is_dir():
+                    jar.writestr("android/icu/" + info.filename[len("com/ibm/icu/"):], incoming.read(info))
 
 
 main()

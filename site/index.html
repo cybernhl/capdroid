@@ -47,7 +47,7 @@
         <a class="button" href="https://github.com/itsivag/capdroid/releases/latest">Download for Mac</a>
         <a class="quiet" href="https://github.com/itsivag/capdroid/blob/main/docs/guide.md">Read the guide</a>
       </p>
-      <p class="need">Needs Apple silicon, macOS 14 or newer and Google's Android CLI. Unofficial and experimental.</p>
+      <p class="need">Needs Apple silicon and macOS 14 or newer. Unofficial and experimental.</p>
     </div>
     <div class="wearer">
       <img class="tablet" src="img/size3.avif" width="1140" height="742" alt="An Android tablet in a CapDroid window on a Mac. The gallery app shows rows of colourful landscapes.">
@@ -179,14 +179,14 @@
       <tr role="row"><th role="rowheader" scope="row">Runs</th><td role="cell">A full Android system in a virtual machine</td><td role="cell">Each app as its own macOS process</td></tr>
       <tr role="row"><th role="rowheader" scope="row">Setup</th><td role="cell">A system image for each Android version</td><td role="cell">No system image</td></tr>
       <tr role="row"><th role="rowheader" scope="row">Memory</th><td role="cell">A set amount of RAM for the whole virtual device</td><td role="cell">About 300 to 420 MB on the home screen, plus what each open app uses</td></tr>
-      <tr role="row"><th role="rowheader" scope="row">Android version</th><td role="cell">The one you choose</td><td role="cell">Only the one that comes with the Android CLI</td></tr>
+      <tr role="row"><th role="rowheader" scope="row">Android version</th><td role="cell">The one you choose</td><td role="cell">Only the one that comes with CapDroid’s engine</td></tr>
       <tr role="row"><th role="rowheader" scope="row">Google Play services</th><td role="cell">Google's own, in images that include them</td><td role="cell">microG, a free replacement</td></tr>
       <tr role="row"><th role="rowheader" scope="row"><code>screencap</code>, <code>uiautomator dump</code></th><td role="cell">Yes</td><td role="cell">Yes, for the app on screen</td></tr>
       <tr role="row"><th role="rowheader" scope="row">Debugger, Android Studio’s Layout Inspector</th><td role="cell">Yes</td><td role="cell">For debuggable apps, Java and Kotlin</td></tr>
       <tr role="row"><th role="rowheader" scope="row">Best for</th><td role="cell">Final testing, debugging, older Android versions</td><td role="cell">Trying apps quickly, and how they work together</td></tr>
     </tbody>
   </table>
-    <p class="note">CapDroid is built on <code>apksim</code>, a hidden, experimental command in Google's Android CLI that shows one app in a window. The guide lists <a href="https://github.com/itsivag/capdroid/blob/main/docs/guide.md#compared-with-apksim">what CapDroid adds to it</a>.</p>
+    <p class="note">CapDroid runs apps with its own engine, built from the Android Open Source Project. The guide <a href="https://github.com/itsivag/capdroid/blob/main/docs/guide.md#compared-with-apksim">compares it with Google's apksim</a>.</p>
   </div>
 </section>
 
@@ -224,7 +224,6 @@
       <h3>You need</h3>
       <ul>
         <li>A Mac with Apple silicon and macOS 14 or newer</li>
-        <li>Google's <a href="https://developer.android.com/tools/agents/android-cli/download">Android CLI</a>. If you have an older one, run <code>android update</code> first.</li>
         <li>Python 3.9 or newer. The one in Apple's command line tools is fine: <code>xcode-select --install</code></li>
       </ul>
     <p class="go">
@@ -240,7 +239,7 @@
         <li>In <strong>System Settings &gt; Privacy &amp; Security</strong>, scroll down to Security and click <strong>Open Anyway</strong>. macOS warns you once more and asks for your password.</li>
       </ol>
       <img class="shot" src="open-anyway.png" width="964" height="354" loading="lazy" alt="The Security section of System Settings. It says that CapDroid was blocked to protect your Mac, with an Open Anyway button beside it.">
-      <p>The release notes list the SHA-256 of the disk image, so you can check your download first. The first start takes a few minutes: it downloads apksim, microG, and a browser, camera and gallery app (about 160 MB, plus apksim).</p>
+      <p>The release notes list the SHA-256 of the disk image, so you can check your download first. The first start takes a few minutes: it downloads microG, and a browser, camera and gallery app (about 160 MB).</p>
       <p>You do this once. After that, the menu bar shows when there is a new version, and one click installs it. Your apps and data stay.</p>
     </div>
   </div>
@@ -254,8 +253,8 @@
       <p class="intro">The guide has the <a href="https://github.com/itsivag/capdroid/blob/main/docs/guide.md#limits">full list</a>.</p>
     </div>
   <ul class="limits">
-    <li>CapDroid depends on an undocumented part of the Android CLI. Any update of the CLI can break it.</li>
-    <li>An app that fails in apksim because something is missing there, such as Vulkan, usually fails here too.</li>
+    <li>CapDroid’s engine is experimental.</li>
+    <li>An app that needs a part of Android the engine lacks, such as Vulkan, fails here.</li>
     <li>UiAutomator test servers and most uses of <code>run-as</code> do not work over adb. Debuggers work only with Java and Kotlin code of debuggable apps.</li>
     <li>Apps are less separated from each other and from your Mac than on a real phone. Only install APKs you trust.</li>
     <li>It is not a certified Android device. Do not use it as the only test before a release, or for anything secret.</li>

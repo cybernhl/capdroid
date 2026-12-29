@@ -4,17 +4,13 @@
 set -uo pipefail
 [ -f "${1:-}" ] && [ -f "${2:-}" ] || { echo "usage: $0 com.google.android.gms-….apk com.android.vending-….apk   (from github.com/microg/GmsCore/releases)"; exit 2; }
 APK="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; STORE="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; cd "$(dirname "$0")"; HERE="$PWD"
+. ../engine.sh
 SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"; BT="$SDK/build-tools/36.0.0"; JAR="$SDK/platforms/android-36/android.jar"
 JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home 2>/dev/null || echo "/Applications/Android Studio.app/Contents/jbr/Contents/Home")}"
-export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH" ANDROID_CLI_APKSIM=1
+export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
 B="$(mktemp -d /tmp/apkbox-mg.XXXXXX)"; mkdir "$B/lib" "$B/c"; CACHE="$HOME/.gradle/caches/modules-2/files-2.1"
-if [ -n "${CAPDROID_ENGINE:-}" ]; then
-  engine=("$CAPDROID_ENGINE")
-  export DROIDSIM_ROOT="$B/runs"
-  unset ANDROID_CLI_APKSIM
-else
-  engine=(android apksim --)
-fi
+engine=("$CAPDROID_ENGINE")
+export DROIDSIM_ROOT="$B/runs"
 # The cross-process suite needs a real phone socket; fail explicitly before
 # compiling or starting apps if the execution environment prohibits it.
 if ! python3 - "$B" <<'PY'
@@ -46,10 +42,7 @@ app "$STORE" store --instance "microgtest-store-$$" --no-activity &
 for _ in $(seq 150); do [ -S "$B/bus/20000.sock" ] && [ -S "$B/bus/20001.sock" ] && break; sleep .1; done
 app "$B/client.apk" client --instance "microgtest-client-$$" &
 for _ in $(seq 350); do grep -q "GMSTEST *: done" "$B/client.log" 2>/dev/null && break; sleep .1; done
-if [ -z "${CAPDROID_ENGINE:-}" ]; then
-  P=$(pgrep -f "apksim_engine .*microgtest-gms-$$/" | head -1); echo "microG uses $(footprint -p "$P" 2>/dev/null | grep -oE 'Footprint: [0-9.]+ [KMG]B' | head -1 | cut -c12-) of memory, $(ps -o %cpu= -p "$P" | tr -d ' ')% CPU"
-fi
 for each in client store gms; do "${engine[@]}" ctl "microgtest-$each-$$" quit >/dev/null 2>&1; done; wait
 grep -h "GMSTEST *: result" "$B/client.log" | sed 's/.*: result //'
-for each in client store gms; do "${engine[@]}" reset "microgtest-$each-$$" >/dev/null 2>&1; R="${DROIDSIM_ROOT:-$HOME/.apksim}/run/microgtest-$each-$$"; rm -f "$R/.lock"; rmdir "$R" 2>/dev/null; done
+for each in client store gms; do "${engine[@]}" reset "microgtest-$each-$$" >/dev/null 2>&1; R="$DROIDSIM_ROOT/run/microgtest-$each-$$"; rm -f "$R/.lock"; rmdir "$R" 2>/dev/null; done
 echo "logs: $B"; [ "$(grep -h 'GMSTEST *: result' "$B/client.log" | grep -vcE 'ERROR|null|false')" = 8 ]

@@ -1,5 +1,9 @@
 # Engine boundary contract
 
+> `capdroid` now uses only CapDroid's engine. The reference mode below and the
+> Android CLI checks it mentions have been removed from `capdroid`. This audit
+> is kept as a record of what the engine's callers expect.
+
 Task 0 is a **static call-site audit** of CapDroid's own Python, Swift, Java,
 C and test scripts. The installed runtime and APKs were not launched. This
 records what existing consumers expect, not a complete reference-engine spec;
