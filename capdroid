@@ -2142,6 +2142,8 @@ class Home:
                     del self.children[key]
                     self.ended[key] = time.time()
                     if not self.is_running(key, self.quiet):    # else it runs again already, and those files are its own
+                        if self.board:
+                            self.sides.end(key.split("/")[0])
                         self.forget_files(key.split("/")[0])
                 finally:
                     self.waking.release()
@@ -2504,11 +2506,23 @@ class Home:
             self.board.change = lambda new: [self.choose(chosen(name, text, self.choices)) for name, text in new.items()] and None
         self.sides = load_module("sides").Sides(self.folder / "sides", self.bus, launch, self.settings_for)
         self.board.side = self.start_side
+        self.board.process = self.start_process
         self.board.start()
+
+    def app_code(self, app):
+        """The installed code of this app. microG's APK lives outside the instance, so the instance folder is the one to use."""
+        installed = RUNS / app["instance"] / "data/app"
+        return installed if installed.is_dir() else Path(app["apk"]).resolve().parent.parent
 
     def start_side(self, instance, name):
         app = next((a for a in self.reachable_apps().values() if a["instance"] == instance), None)
-        return app and self.sides.start(instance, app["package"], Path(app["apk"]).resolve().parent.parent, name)
+        return app and self.sides.start(instance, app["package"], self.app_code(app), name)
+
+    def start_process(self, instance, name):
+        app = next((a for a in self.reachable_apps().values() if a["instance"] == instance), None)
+        if not app:
+            return None
+        return self.sides.start_process(instance, app["package"], self.app_code(app), name)
 
     def settle(self, wish):
         """What `capdroid` and the Settings app ask of the phone."""
@@ -2665,6 +2679,10 @@ class Home:
                     self.play_until = time.time() + PLAY_SECONDS
                 else:
                     self.background(self.end_microg)
+            if self.board:
+                for instance, process in list(self.microg.items()):
+                    if process.poll() is not None:
+                        self.sides.end(instance)
             for instance, key in list(self.keys.items()):
                 now = time.time()
                 try:
@@ -2749,6 +2767,8 @@ class Home:
             process.kill()
             process.wait(10)
             self.ended[key] = time.time()
+            if self.board:
+                self.sides.end(instance)
             self.forget_files(instance)
         if self.desktop:
             self.tell(gone=instance)    # its window was minimized
@@ -2772,12 +2792,12 @@ class Home:
         """As on Android: nothing of the app is left, and it does not run again by itself, unless its files are only being replaced."""
         instance = key.split("/")[0]
         self.close(instance)
-        if self.board:
-            self.sides.end(instance)
         with self.waking:
             process = self.quiet.pop(key, None)
             if process:
                 self.stop(process, instance)
+            elif self.board:
+                self.sides.end(instance)
             self.forget_files(instance, all=for_good)
             if for_good and self.events:
                 self.events.stop(key)
@@ -3158,6 +3178,8 @@ class Home:
                 process.kill()
             finally:
                 self.closing.discard(instance)
+        if self.board:
+            self.sides.end(instance)
 
     def close(self, instance):
         for key in [k for k in list(self.kept) if k.split("/")[0] == instance]:
@@ -3377,7 +3399,6 @@ class Home:
                 self.adb.stop()
             if self.board:
                 self.board.stop()
-                self.sides.end()
             self.stopping = True
             if self.relay:
                 self.relay.close()
@@ -3389,6 +3410,8 @@ class Home:
             ending += [(p, instance) for instance, p in list(self.microg.items())]
             with ThreadPoolExecutor(max_workers=8) as pool:
                 list(pool.map(lambda e: self.stop(*e), ending))
+            if self.board:
+                self.sides.end()
             if self.screen:
                 if self.screen.poll() is None:
                     try:

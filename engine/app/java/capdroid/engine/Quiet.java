@@ -67,6 +67,13 @@ class Quiet {
             }
         }
         user(services.get("user"));
+        // Build.getSerial() asks this service. A missing answer is null, and callers such as microG then crash.
+        String serial = android.os.SystemProperties.get("ro.serialno", android.os.Build.UNKNOWN);
+        services.get("device_identifiers").on("getSerial", a -> serial).on("getSerialForPackage", a -> serial);
+        // TrafficStats reads this config and crashes when the service answers with nothing.
+        android.net.netstats.TrafficStatsRateLimitCacheConfig traffic = new android.net.netstats.TrafficStatsRateLimitCacheConfig.Builder()
+                .setIsCacheEnabled(false).setExpiryDurationMs(0).setMaxEntries(0).build();
+        services.get("netstats").on("getRateLimitCacheConfig", a -> traffic);
         services.get("uimode").on("getCurrentModeType", a -> Configuration.UI_MODE_TYPE_NORMAL)
                 .on("getNightMode", a -> DeviceConfiguration.night ? UiModeManager.MODE_NIGHT_YES : UiModeManager.MODE_NIGHT_NO);
         for (String name : new String[] {"checkOperation", "checkOperationRaw", "checkOperationForDevice", "checkOperationRawForDevice"}) {

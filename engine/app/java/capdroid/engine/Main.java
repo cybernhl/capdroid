@@ -115,8 +115,13 @@ public class Main {
         java.io.FileDescriptor sharedFile = shared.getReadOnlyFileDescriptor();
         Settings settings = new Settings(new File(root, "data/system/settings.properties"), firstSettings());
         Downloads downloads = new Downloads(new File(root, "data/data/" + name + "/no_backup/capdroid-downloads.db"), name);
-        if (System.getenv("APKBOX_SIDE") != null) {
+        if (System.getenv("APKBOX_SIDE") != null || System.getenv("CAPDROID_PROCESS") != null) {
             android.os.SystemProperties.set("capdroid.hold", "1");      // until the bridge has made it the process of an isolated service, see Side.java
+        }
+        // The companion's uid file is a copy of the app's. Use that same number, which ProcessIdentity already has from the copy.
+        if (System.getenv("CAPDROID_PROCESS") != null && System.getenv("CAPDROID_UID") != null) {
+            int uid = Integer.parseInt(System.getenv("CAPDROID_UID"));
+            ProcessIdentity.set(uid, uid);
         }
         ActivityTasks tasks = ActivityTasks.get();
         first(tasks, options, start, name);
@@ -130,7 +135,13 @@ public class Main {
                 android.os.SystemClock.sleep(1);        // the bridge wants to be there first
             }
             BroadcastQueue.get().putSticky(BatteryService.stickyIntent());
-            thread.bindApplication(info.processName, info, null, null, false, ProviderInfoList.fromList(packages.providers(info.processName)), null, null, null, null,
+            String named = System.getenv("CAPDROID_PROCESS");
+            String process = named == null || named.isEmpty() ? info.processName : named;
+            if (named != null && !named.isEmpty()) info.processName = process;
+            // Another process of this app shares its data, and the providers it reads may live in the default process.
+            List<ProviderInfo> providers = named == null || named.isEmpty() ? packages.providers(info.processName)
+                    : new ArrayList<>(packages.providers(null).stream().filter(p -> name.equals(p.packageName)).toList());
+            thread.bindApplication(process, info, null, null, false, ProviderInfoList.fromList(providers), null, null, null, null,
                     null, options.containsKey("debug") ? android.app.ApplicationThreadConstants.DEBUG_WAIT : android.app.ApplicationThreadConstants.DEBUG_OFF, false, false,
                     false, false, new Configuration(DeviceConfiguration.global()), CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, null /* no services: the bridge may have looked some up */, new Bundle(), "unknown", null, null,
                     without(options.get("framework"), info.targetSdkVersion), new long[0], new long[0], false, null, sharedFile, begun, begun);

@@ -26,6 +26,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("ro.product.cpu.abi", "arm64-v8a"), ("ro.product.cpu.abilist", "arm64-v8a"), ("ro.product.cpu.abilist64", "arm64-v8a"),
     ("ro.product.brand", "CapDroid"), ("ro.product.manufacturer", "CapDroid"), ("ro.product.model", "CapDroid"),
     ("ro.product.device", "capdroid"), ("ro.product.name", "capdroid"), ("ro.hardware", "capdroid"), ("ro.board.platform", "capdroid"),
+    ("ro.serialno", "CAPDROID0001"),
     ("ro.debuggable", "0"), ("ro.secure", "1"), ("persist.sys.locale", "en-US"),
     // Android 17's vendor API. Chromium's shared memory uses memfd seals from this level on.
     ("ro.vendor.api_level", "202604"),

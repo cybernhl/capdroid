@@ -58,7 +58,7 @@ def engine_jar():
 
 # Libraries that classes of Android load for their native methods. The methods are answered elsewhere: by native/absent.cpp,
 # and those of the media classes by libandroid_runtime.so
-EMPTY = ["framework-connectivity-jni", "framework-connectivity-tiramisu-jni", "vintf_jni", "media_jni", "soundpool", "audioeffect_jni"]
+EMPTY = ["framework-connectivity-jni", "framework-connectivity-tiramisu-jni", "vintf_jni", "media_jni", "soundpool", "audioeffect_jni", "stats_jni"]
 
 
 def empty_libraries():
