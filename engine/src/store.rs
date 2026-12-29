@@ -12,6 +12,7 @@ use std::{
     fs::{self, File},
     io,
     os::fd::AsRawFd,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -195,7 +196,10 @@ impl Instance {
                 let name = part.split.as_ref().map_or("base.apk".into(), |s| format!("split_{}.apk", s.replace('/', "_")));
                 fs::copy(file, new.join(&name))?;
                 for library in zip.entries.keys().filter_map(|n| n.strip_prefix("lib/arm64-v8a/")).filter(|n| !n.contains('/') && *n != "..") {
-                    fs::write(new.join("lib/arm64").join(library), zip.read(&format!("lib/arm64-v8a/{library}"))?)?;
+                    let library_path = new.join("lib/arm64").join(library);
+                    fs::write(&library_path, zip.read(&format!("lib/arm64-v8a/{library}"))?)?;
+                    // Chromium runs helpers such as crashpad_handler from this folder.
+                    fs::set_permissions(&library_path, fs::Permissions::from_mode(0o755))?;
                 }
             }
             fs::rename(&new, &place)?;

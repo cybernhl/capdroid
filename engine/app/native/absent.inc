@@ -114,6 +114,7 @@
 {"android/tracing/perfetto/DataSource", "nativeCreate", "(Landroid/tracing/perfetto/DataSource;Ljava/lang/String;)J"},
 {"android/tracing/perfetto/DataSource", "nativeFlushAll", "(J)V"},
 {"android/tracing/perfetto/DataSource", "nativeGetFinalizer", "()J"},
+{"android/util/StatsLog", "writeImpl", "([BII)V"},
 {"android/tracing/perfetto/DataSource", "nativeGetPerfettoDsInstanceIndex", "(J)I"},
 {"android/tracing/perfetto/DataSource", "nativeGetPerfettoInstanceLocked", "(JI)Landroid/tracing/perfetto/DataSourceInstance;"},
 {"android/tracing/perfetto/DataSource", "nativePerfettoDsTraceIterateBegin", "(J)Z"},

@@ -215,6 +215,11 @@ class JobRunner {
         if (!mProcessReady) {
             return;
         }
+        // Persisted jobs can come due before ActivityThread has attached the app process.
+        if (AppProcess.current() == null || AppProcess.current().mThread == null) {
+            scheduleEvaluateLocked(50);
+            return;
+        }
         long now = SystemClock.elapsedRealtime(), next = Long.MAX_VALUE;
         for (Job j : List.copyOf(mJobs.values())) {
             if (j.run != null) {
