@@ -29,6 +29,9 @@ def main():
     if to.exists():
         raise SystemExit(f"pack.py: {to} is there already")
     build = build_layout()
+    for name in build.WEBVIEW:
+        if not (HOME / "webview" / name).is_file():
+            raise SystemExit(f"pack.py: {HOME / 'webview' / name} is missing; run app/build.py again")
     shutil.copytree(HOME, to, ignore=lambda folder, names: ["boot"] if Path(folder) == HOME else [])
     build.system_libraries(to / "system/lib64")
     for library in (BUILD / "out").glob("*.so"):    # dalvikvm looks for them next to itself

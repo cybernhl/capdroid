@@ -89,3 +89,33 @@ fn a_command_reaches_the_app_and_its_answer_comes_back() {
     assert_eq!(phone.says(&["input", "--instance", "a", "text", "say \"hi\""]).0, Some(0));
     assert_eq!(app.join().unwrap(), ["ping\n", "input tap 1 2\n", "input text \"say \\\"hi\\\"\"\n"]);
 }
+
+#[test]
+fn webview_cannot_be_uninstalled() {
+    let phone = Phone::new("w");
+    let webview = phone.0.join("run/a/data/app/com.android.webview-1");
+    fs::create_dir_all(&webview).unwrap();
+    fs::write(webview.join("base.apk"), "webview").unwrap();
+    let (code, out, err) = phone.says(&["uninstall", "--instance", "a", "com.android.webview"]);
+    assert_eq!((code, out.as_str()), (Some(1), ""));
+    assert!(err.starts_with("Failure [DELETE_FAILED_INTERNAL_ERROR: com.android.webview belongs to the phone itself"), "{err}");
+    assert!(webview.join("base.apk").is_file());
+}
+
+#[test]
+fn apps_do_not_start_without_webview() {
+    let phone = Phone::new("m");
+    let app = phone.0.join("run/a/data/app/org.example-1");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(app.join("base.apk"), "app").unwrap();
+    let home = phone.0.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_capdroid-engine"))
+        .args(["run", "org.example", "--instance", "a", "--headless"])
+        .env("DROIDSIM_ROOT", &phone.0)
+        .env("CAPDROID_ENGINE_HOME", &home)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("the engine's WebView is missing"));
+}

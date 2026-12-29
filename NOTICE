@@ -1,5 +1,9 @@
 CapDroid
 Copyright 2026 The CapDroid authors
 
-CapDroid is not made, endorsed or supported by Google. It contains no code of Google's.
+CapDroid is not made, endorsed or supported by Google. Its engine is built from the Android Open Source Project and carries Chromium's WebView.
 Android is a trademark of Google LLC.
+
+Chromium WebView
+Copyright 2015 The Chromium Authors
+Licensed under the BSD 3-Clause license, reproduced in webview/LICENSE beside the bundled WebView.
