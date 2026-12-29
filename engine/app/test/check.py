@@ -102,4 +102,6 @@ finally:
     if app.poll() is None:
         app.kill()
 check("uninstalls", not engine("uninstall", "--instance", NAME, "org.capdroid.test.first").returncode and not list((B / "phone/run/first/data/app").glob("org.capdroid.test.first*")))
+check("keeps its WebView", "belongs to the phone itself" in engine("uninstall", "--instance", NAME, "com.android.webview", ok=False).stderr
+      and list((B / "phone/run/first/data/app").glob("com.android.webview-*/base.apk")))
 sys.exit(bool(failed))

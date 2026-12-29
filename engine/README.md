@@ -57,3 +57,12 @@ for current legacy behavior.
 
 The staged plan is in `docs/superpowers/plans/2026-12-27-independent-runtime.md`.
 No generated binaries or reference artifacts need to be included in source control.
+
+## Bundled WebView
+
+Every engine carries Chromium's WebView (`com.android.webview`), the public AOSP
+prebuilt for arm64. `app/webview.py` pins its commit and SHA-256 and fetches it
+to `build/webview/webview.apk`; `app/build.py` does this on its own, and
+`pack.py` refuses to package an engine without it. The engine puts it into every
+instance as a system app, so it cannot be uninstalled, replaced or disabled.
+MicroG's Google sign-in needs it.

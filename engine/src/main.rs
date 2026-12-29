@@ -235,10 +235,7 @@ fn run(args: &[&str]) -> Done {
     }
 
     let home = home()?;
-    let webview = home.join("webview/webview.apk");
-    if webview.is_file() {
-        instance.ensure_webview(&webview)?;
-    }
+    instance.ensure_webview(&home.join("webview/webview.apk"))?;
     let gboard = home.join("gboard/gboard.apk");
     if gboard.is_file() {
         instance.ensure_gboard(&gboard)?;

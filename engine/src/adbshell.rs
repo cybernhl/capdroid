@@ -5,7 +5,7 @@
 //! Paths are those of a phone. /data/data/PACKAGE, /data/app/PACKAGE and /sdcard/Android/*/PACKAGE are folders of that app's
 //! instance; the rest of /sdcard and /data/local/tmp are in the instance `default`, where CapDroid keeps them too.
 
-use crate::{apk, logcat, store::Instance};
+use crate::{apk, logcat, store::{Instance, WEBVIEW, kept_webview}};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -1546,6 +1546,9 @@ fn install(folder: &Path) -> Result<(), (String, String)> {
     let first = files.first().ok_or_else(|| failed("there is no APK".into()))?;
     let (app, _) = apk::read(first).map_err(|(code, why)| (code.to_string(), why))?;
     let instance = Instance::new(&app.package).map_err(failed)?;
+    if app.package == WEBVIEW {
+        return Err(("INSTALL_FAILED_INVALID_APK".into(), format!("{WEBVIEW} belongs to the phone itself")));
+    }
     force_stop(&instance).map_err(failed)?;
     let _held = instance.lock().map_err(|e| failed(e.to_string()))?.ok_or_else(|| failed(format!("{} is running", instance.name)))?;
     instance.install(folder).map(drop).map_err(|(code, why)| (code.to_string(), why))
@@ -1584,13 +1587,16 @@ fn pm(args: &[&str], cwd: &str, io: &mut Io) -> Result<i32, String> {
     }
     match what {
         "list" if names.first() == Some(&"packages") => {
-            // Every app here was installed by the user
-            if !flags.contains(&"-s") {
-                for package in packages().iter().filter(|p| names.get(1).is_none_or(|f| p.contains(f))) {
-                    let file = if flags.contains(&"-f") { format!("{}/base.apk=", shown(package)) } else { String::new() };
-                    let version = if flags.contains(&"--show-versioncode") { format!(" versionCode:{}", read_apk(package).map_or(0, |a| a.version)) } else { String::new() };
-                    say!(io.out, "package:{file}{package}{version}");
-                }
+            // The WebView is the one app of the system; the user installed all others
+            let listed = |p: &String| match (p == WEBVIEW, flags.contains(&"-s"), flags.contains(&"-3")) {
+                (system, true, _) => system,
+                (system, _, true) => !system,
+                _ => true,
+            };
+            for package in packages().iter().filter(|p| listed(p)).filter(|p| names.get(1).is_none_or(|f| p.contains(f))) {
+                let file = if flags.contains(&"-f") { format!("{}/base.apk=", shown(package)) } else { String::new() };
+                let version = if flags.contains(&"--show-versioncode") { format!(" versionCode:{}", read_apk(package).map_or(0, |a| a.version)) } else { String::new() };
+                say!(io.out, "package:{file}{package}{version}");
             }
         }
         "path" => {
@@ -1650,6 +1656,10 @@ fn pm(args: &[&str], cwd: &str, io: &mut Io) -> Result<i32, String> {
         }
         "uninstall" => {
             let package = names.first().ok_or("uninstall needs a package")?;
+            if *package == WEBVIEW {
+                let (code, why) = kept_webview();
+                return report(Err((code.to_string(), why)), io);
+            }
             let holders: Vec<Instance> = Instance::all().into_iter().filter(|i| i.apps().iter().any(|a| a == package)).collect();
             let mut done = if holders.is_empty() { Err(("DELETE_FAILED_INTERNAL_ERROR".to_string(), format!("{package} is not installed"))) } else { Ok(()) };
             for instance in holders {

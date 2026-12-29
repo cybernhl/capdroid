@@ -43,7 +43,7 @@ or report success for an unsupported operation.
 | `profiles NAME` | Text with JSON beginning at first `{`; integer `width`, `height`, `densityDpi`; local profile files are also supported | 30s default |
 | `instances` | Line-oriented: first word is instance name, word `running` identifies active instance | 30s |
 | `install --instance NAME APK_OR_SPLIT_FOLDER` | Install into instance; installer recognizes lines beginning `Success: `, or `Failure [INSTALL_*...` in stdout/stderr, not just status code | 120s single app, 300s bundled app, 600s installer jobs |
-| `uninstall --instance NAME PACKAGE` | Actual removal of installed APK; caller checks the APK path no longer exists, diagnostic text includes `Failure` | 600s installer job; reset empty sandbox |
+| `uninstall --instance NAME PACKAGE` | Actual removal of installed APK; caller checks the APK path no longer exists, diagnostic text includes `Failure` | 600s installer job; reset empty sandbox. Refuses com.android.webview, which belongs to the engine |
 | `path NAME` | Path string after stripping whitespace; smoke cleanup verifies basename against its generated instance | 30s, check=False |
 | `reset NAME` | Clears designated instance; smoke cleanup checks return code 0, expects at most `.lock` left | 30s or installer callback 600s |
 | `run APK_OR_PACKAGE --instance NAME ...` and `APK --instance NAME ...` shorthand | Launch one app; app logs on stdout/stderr; app process eventual exit code | Foreground waits for process. Background checks windows and process state; default start wait configured by CLI, launch flags include `--profile`, `--fresh`, `--headless`; tests also use `--timeout`, `--audio null`, activity intent args after `--`, and `--no-activity` |

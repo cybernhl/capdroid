@@ -3,6 +3,7 @@
 
     build.py SOURCE OUT [--no-boot]     after art/build.py, art/corelib.py, framework/framework.py and framework/native.py
 
+WebView is always part of it. It is fetched to OUT/../webview/webview.apk when it is not there (see webview.py).
 --no-boot leaves out compiling Android's own Java code to machine code. Apps then start much slower."""
 import os, re, shutil, subprocess, sys
 from pathlib import Path
@@ -127,7 +128,17 @@ def boot_image():
         f"-j{os.environ.get('JOBS', 6)}", env=env)
 
 
+WEBVIEW = ("webview.apk", "libwebviewchromium_plat_support.so")
+
+
 def main():
+    sys.path.insert(0, str(HERE))
+    import webview
+    # Every engine carries the WebView: microG signs in to Google in one, as do many apps.
+    carried = webview.ensure(OUT.parent)
+    support = OUT / WEBVIEW[1]
+    if not support.is_file():
+        raise SystemExit(f"build.py: {support} is missing; framework/native.py builds it")
     (WORK / "data").mkdir(parents=True, exist_ok=True)
     for name in ("bin", "framework"):
         (HOME / name).mkdir(parents=True, exist_ok=True)
@@ -163,13 +174,10 @@ def main():
     (HOME / "lib").mkdir(exist_ok=True)
     empty_libraries()
     replace(OUT / "cargo/release/libpaths.dylib", HOME / "lib/libpaths.dylib")
-    webview = OUT.parent / "webview/webview.apk"
-    if webview.is_file():
-        (HOME / "webview").mkdir(exist_ok=True)
-        replace(webview, HOME / "webview/webview.apk")
-        support = OUT / "libwebviewchromium_plat_support.so"
-        if support.is_file():
-            replace(support, HOME / "webview/libwebviewchromium_plat_support.so")
+    (HOME / "webview").mkdir(exist_ok=True)
+    replace(carried, HOME / "webview" / WEBVIEW[0])
+    replace(support, HOME / "webview" / WEBVIEW[1])
+    replace(HERE / "webview-LICENSE", HOME / "webview/LICENSE")
     gboard = OUT.parent / "gboard/gboard.apk"
     if gboard.is_file():
         (HOME / "gboard").mkdir(exist_ok=True)
