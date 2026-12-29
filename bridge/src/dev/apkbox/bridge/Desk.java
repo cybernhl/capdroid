@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 /** Serves the other apps: starts and connects to this app's services for them, and answers questions about this app. */
 final class Desk extends Binder {
     static final int BIND = 1, UNBIND = 2, START = 3, BROADCAST = 4, PROVIDER = 5, PACKAGE_MANAGER = 6, STOP = 7, MAY_BIND = 8,
-            ACTIVITY = 9, SEND = 10, SENDER = 11, GRANT = 12, MAY_OPEN = 13, RECEIVERS = 14, DELIVER = 15, NEWS = 16, SEND_RESULT = 17, CREDENTIAL_QUERY = 18, CREDENTIAL_SELECT = 19, ACCOUNT_LIST = 20, DOCUMENTS = 40;
+            ACTIVITY = 9, SEND = 10, SENDER = 11, GRANT = 12, MAY_OPEN = 13, RECEIVERS = 14, DELIVER = 15, NEWS = 16, SEND_RESULT = 17, CREDENTIAL_QUERY = 18, CREDENTIAL_SELECT = 19, ACCOUNT_LIST = 20, ACCOUNT_PLAY_TOKEN = 21, DOCUMENTS = 40;
 
     private static final class Bound { ServiceConnection connection; Link link; }
     private final Map<IBinder, Bound> bound = new IdentityHashMap<>();
@@ -89,6 +89,7 @@ final class Desk extends Binder {
                 case CREDENTIAL_QUERY: Credentials.query(caller, data, reply); return true;
                 case CREDENTIAL_SELECT: reply.writeNoException(); reply.writeInt(Credentials.select(caller, data)); return true;
                 case ACCOUNT_LIST: Accounts.list(caller, data, reply); return true;
+                case ACCOUNT_PLAY_TOKEN: Accounts.playToken(caller, data, reply); return true;
                 case SENDER: reply.writeNoException(); Pending.info(data.readStrongBinder(), reply); return true;
                 case GRANT: Grants.change(caller, data); reply.writeNoException(); return true;
                 case MAY_OPEN: {

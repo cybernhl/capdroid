@@ -29,8 +29,8 @@ import java.util.concurrent.TimeUnit;
 import org.xmlpull.v1.XmlPullParser;
 
 /** AccountManager for authenticators, with explicit account visibility and private secrets.
- *  Only the owning app can read/write passwords, tokens or user data. Other apps can see
- *  the account names the owner explicitly made visible, not its credentials. */
+ *  Passwords, cached tokens and user data stay with the owner. The signed microG companion
+ *  may request a scoped Play token from the authenticator, subject to its approval. */
 final class Accounts {
     private static final String GMS = "com.google.android.gms", GOOGLE = "com.google";
     private static final String AUTH = "android.accounts.AccountAuthenticator";
@@ -105,6 +105,31 @@ final class Accounts {
         if (!Hidden.self().equals(name)) throw new SecurityException("invalid account caller");
     }
 
+    private static boolean paired(String app) {
+        if (!CompanionAccess.STORE.equals(app) || !GMS.equals(Hidden.self())) return false;
+        PackageInfo info = Apps.info(app, PackageManager.GET_SIGNING_CERTIFICATES);
+        return CompanionAccess.paired(Hidden.self(), app, googleTrusted(),
+                info != null && app.equals(info.packageName) && MicroG.wants(info));
+    }
+
+    private static int visibility(Account account, String app, boolean companion) {
+        int value = database().declaredVisibility(account, app);
+        if (value != AccountManager.VISIBILITY_UNDEFINED) return value;
+        return CompanionAccess.visible(account.type, companion, value)
+                ? AccountManager.VISIBILITY_VISIBLE : AccountManager.VISIBILITY_NOT_VISIBLE;
+    }
+
+    private static Account[] visibleAccounts(String type, String app) {
+        boolean companion = paired(app);
+        List<Account> result = new ArrayList<>();
+        for (Account account : database().list(type)) {
+            int value = visibility(account, app, companion);
+            if (value == AccountManager.VISIBILITY_VISIBLE || value == AccountManager.VISIBILITY_USER_MANAGED_VISIBLE)
+                result.add(account);
+        }
+        return result.toArray(EMPTY);
+    }
+
     private static Account[] accounts(String type, String app) {
         List<Account> result = new ArrayList<>();
         Map<String, Authenticator> own = authenticators();
@@ -112,7 +137,7 @@ final class Accounts {
             if (Hidden.self().equals(app)) {
                 for (Account a : database().list(type)) if (own.containsKey(a.type)) result.add(a);
             } else {
-                for (Account a : database().visible(type, app)) if (own.containsKey(a.type)) result.add(a);
+                for (Account a : visibleAccounts(type, app)) if (own.containsKey(a.type)) result.add(a);
             }
         }
         if (Hidden.self().equals(app) && !GMS.equals(app) && (type == null || GOOGLE.equals(type))
@@ -130,8 +155,15 @@ final class Accounts {
         String type = data.readString();
         if (!GMS.equals(Hidden.self()) || !googleTrusted() || !caller.peer.equals(Bridge.bus.appOf(caller.uid)))
             throw new SecurityException("invalid account list request");
+        boolean store = CompanionAccess.STORE.equals(caller.peer);
+        if (store && (!Bridge.bus.isMainPeer(caller) || !paired(caller.peer))) {
+            android.util.Log.w("apkbox-account", "companion identity unavailable");
+            throw new SecurityException("unverified companion");
+        }
+        Account[] visible = type == null || GOOGLE.equals(type) ? visibleAccounts(GOOGLE, caller.peer) : EMPTY;
+        if (store) android.util.Log.i("apkbox-account", visible.length == 0 ? "no visible account" : "companion account available");
         reply.writeNoException();
-        reply.writeTypedArray(type == null || GOOGLE.equals(type) ? database().visible(GOOGLE, caller.peer) : EMPTY, 0);
+        reply.writeTypedArray(visible, 0);
     }
 
     private static Object done(Object callback, Bundle data) {
@@ -218,7 +250,7 @@ final class Accounts {
             case "getAccountVisibility": {
                 Account account = (Account) a[0];
                 if (authenticators().containsKey(account.type))
-                    return Hidden.self().equals(a[1]) ? AccountManager.VISIBILITY_VISIBLE : database().visibility(account, (String) a[1]);
+                    return Hidden.self().equals(a[1]) ? AccountManager.VISIBILITY_VISIBLE : visibility(account, (String) a[1], database().has(account) && paired((String) a[1]));
                 return AccountManager.VISIBILITY_NOT_VISIBLE;
             }
             case "getPackagesAndVisibilityForAccount": return owner((Account) a[0]).visibility((Account) a[0]);
@@ -250,6 +282,8 @@ final class Accounts {
                 if (a.length == 7 && (Integer) a[6] != 0) return error(a[0], AccountManager.ERROR_CODE_UNSUPPORTED_OPERATION);
                 return authenticate(a[0], (String) a[1], "addAccount", a[1], a[2], a[3], options((Bundle) a[5]));
             case "getAuthToken":
+                if (CompanionAccess.STORE.equals(Hidden.self()) && GOOGLE.equals(((Account) a[1]).type))
+                    return requestPlayToken(a[0], (Account) a[1], (String) a[2]);
                 return authenticate(a[0], ((Account) a[1]).type, "getAuthToken", a[1], a[2], options((Bundle) a[5]));
             case "updateCredentials":
                 return authenticate(a[0], ((Account) a[1]).type, "updateCredentials", a[1], a[2], options((Bundle) a[4]));
@@ -268,6 +302,79 @@ final class Accounts {
             case "startAddAccountSession": case "startUpdateCredentialsSession": case "finishSessionAsUser": case "copyAccountToUser": case "isCredentialsUpdateSuggested":
                 return error(a[0], AccountManager.ERROR_CODE_UNSUPPORTED_OPERATION);
             default: return null;
+        }
+    }
+
+    // Only send the account identity and a callback. Never forward arbitrary options
+    // or use an app-provided package name, UID or OAuth scope on the provider side.
+    private static Object requestPlayToken(Object callback, Account account, String scope) {
+        if (!CompanionAccess.PLAY.equals(scope) || Bridge.bus == null || !googleTrusted())
+            return error(callback, AccountManager.ERROR_CODE_UNSUPPORTED_OPERATION);
+        try {
+            Link provider = Bridge.bus.to(GMS);
+            if (!Bridge.bus.isMainPeer(provider)) return error(callback, AccountManager.ERROR_CODE_REMOTE_EXCEPTION);
+            Hooks.ask(provider, Desk.ACCOUNT_PLAY_TOKEN, out -> {
+                out.writeString(account.name);
+                out.writeStrongBinder(((android.os.IInterface) callback).asBinder());
+            }, in -> null);
+            return Bars.DONE;
+        } catch (Exception | LinkageError | AssertionError e) {
+            return error(callback, AccountManager.ERROR_CODE_REMOTE_EXCEPTION);
+        }
+    }
+
+    static void playToken(Link caller, Parcel data, Parcel reply) {
+        if (!paired(caller.peer) || !Bridge.bus.isMainPeer(caller))
+            throw new SecurityException("unverified companion");
+        Account requested = new Account(data.readString(), GOOGLE);
+        IBinder binder = data.readStrongBinder();
+        if (!(binder instanceof Remote) || ((Remote) binder).link != caller || data.dataAvail() != 0)
+            throw new SecurityException("invalid account response");
+        Object response = Pending.stub("android.accounts.IAccountManagerResponse", binder);
+        PlayResponse target = new PlayResponse(caller, requested, response);
+        if (!target.allowed()) {
+            error(response, AccountManager.ERROR_CODE_BAD_ARGUMENTS);
+        } else {
+            Bundle options = new Bundle();
+            options.putString(AccountManager.KEY_ANDROID_PACKAGE_NAME, caller.peer);
+            options.putInt("callerUid", caller.uid);
+            options.putInt("callerPid", caller.pid);
+            authenticate(target, GOOGLE, "getAuthToken", requested, CompanionAccess.PLAY, options);
+        }
+        reply.writeNoException();
+    }
+
+    /** Limit the result to the requested account and token. Never export a pending
+     * intent, cached secrets or unrelated authenticator extras over the app bus. */
+    private static final class PlayResponse {
+        final Link caller;
+        final Account requested;
+        final Object callback;
+        PlayResponse(Link caller, Account requested, Object callback) {
+            this.caller = caller;
+            this.requested = requested;
+            this.callback = callback;
+        }
+        boolean allowed() {
+            return CompanionAccess.tokenAllowed(requested.type, CompanionAccess.PLAY, paired(caller.peer),
+                    database().declaredVisibility(requested, caller.peer), database().has(requested));
+        }
+        void onError(int code, String ignored) {
+            android.util.Log.w("apkbox-account", "authenticator declined Play request: " + code);
+            error(callback, code);
+        }
+        void onResult(Bundle result) {
+            String token = result.getString(AccountManager.KEY_AUTHTOKEN);
+            if (token == null || token.isEmpty() || !requested.name.equals(result.getString(AccountManager.KEY_ACCOUNT_NAME))
+                    || !GOOGLE.equals(result.getString(AccountManager.KEY_ACCOUNT_TYPE))
+                    || !allowed() || !Bridge.bus.isMainPeer(caller)) {
+                error(callback, AccountManager.ERROR_CODE_INVALID_RESPONSE);
+                return;
+            }
+            Bundle answer = account(requested);
+            answer.putString(AccountManager.KEY_AUTHTOKEN, token);
+            done(callback, answer);
+            android.util.Log.i("apkbox-account", "Play result delivered to companion");
         }
     }
 
@@ -308,6 +415,10 @@ final class Accounts {
                         try {
                             if (data == null) { onError(AccountManager.ERROR_CODE_INVALID_RESPONSE, "empty result"); return; }
                             Intent launch = data.getParcelable(AccountManager.KEY_INTENT, Intent.class);
+                            if (launch != null && callback instanceof PlayResponse) {
+                                onError(AccountManager.ERROR_CODE_CANCELED, "interactive authentication required");
+                                return;
+                            }
                             if (launch != null) {
                                 if (launch.getComponent() == null) launch.setPackage(Hidden.self());
                                 ComponentName resolved = launch.resolveActivity(context.getPackageManager());
