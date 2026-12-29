@@ -57,6 +57,59 @@ class Sides:
                 return None
         return None
 
+    def start_process(self, instance, package, code, name, wait=20):
+        """Start another process of the app, sharing its data. NAME is the android:process value. Returns its number, or None."""
+        parent = Path(code).parent.parent
+        uid = parent / "data/system/uids" / package
+        with self.lock:
+            for number, (of, process) in self.running.items():
+                if of == instance and process.poll() is None and (self.bus / str(number)).is_file() and (self.bus / str(number)).read_text() == name:
+                    return number
+        for _ in range(3):
+            with self.lock:
+                for _ in range(LAST - FIRST + 1):
+                    number, self.next = self.next, FIRST + (self.next + 1 - FIRST) % (LAST - FIRST + 1)
+                    if number not in self.running:
+                        break
+                sandbox = self.folder / "run" / str(number)
+                (sandbox / "data/system").mkdir(parents=True)
+                (sandbox / "data/app").symlink_to(code)
+                for known in ("packages.json", "features"):
+                    with contextlib.suppress(FileNotFoundError):
+                        shutil.copy(Path(code).parent / "system" / known, sandbox / "data/system")
+                with contextlib.suppress(FileNotFoundError):
+                    shutil.copy(parent / "profile.json", sandbox / "profile.json")
+                if (parent / "data/system/uids").is_dir():
+                    shutil.copytree(parent / "data/system/uids", sandbox / "data/system/uids", dirs_exist_ok=True)
+                for place in (f"data/data/{package}", f"data/user_de/0/{package}"):
+                    source, dest = parent / place, sandbox / place
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    if source.exists() and not dest.exists():
+                        dest.symlink_to(source)
+                (self.bus / str(number)).write_text(name)
+                settings = {k: v for k, v in self.settings_for(instance).items() if k not in ("APKBOX_INSTANCE", "APKBOX_PHOTOS")}
+                settings.update(CAPDROID_PROCESS=name, APKBOX_PROCESS_NUMBER=str(number), APKBOX_PROCESS_INSTANCE=instance,
+                                DROIDSIM_ROOT=str(self.folder), DROIDSIM_CACHE_DIR=os.environ.get("DROIDSIM_CACHE_DIR", str(Path.home() / ".apksim/cache")))
+                if uid.is_file():
+                    settings["CAPDROID_UID"] = uid.read_text().strip()
+                run = ["run", package, "--instance", str(number), "--no-activity", "--headless"]
+                if (parent / "profile.json").is_file():
+                    run += ["--profile", str(parent / "profile.json")]
+                process = self.launch(run, self.folder / f"{instance}.log", settings)
+                self.running[number] = (instance, process)
+            threading.Thread(target=self.clean, args=(number, process, sandbox), daemon=True).start()
+            end = time.monotonic() + wait
+            while process.poll() is None and time.monotonic() < end:
+                with socket.socket(socket.AF_UNIX) as s:
+                    if s.connect_ex(str(self.bus / f"{number}.sock")) == 0:
+                        return number
+                time.sleep(0.02)
+            if process.poll() is None:
+                process.kill()
+            if process.wait() != TOO_LATE:
+                return None
+        return None
+
     def clean(self, number, process, sandbox):
         process.wait()
         for file in (str(number), f"{number}.sock", f"{number}.app"):

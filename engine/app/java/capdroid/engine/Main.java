@@ -39,6 +39,12 @@ import org.json.JSONObject;
 public class Main {
     static final LinkedBlockingQueue<String> news = new LinkedBlockingQueue<>();
 
+    /** The process this copy of the app is, when it is not the app's default process. */
+    static String process() {
+        String named = System.getenv("CAPDROID_PROCESS");
+        return named == null || named.isEmpty() ? AppRunner.app : named;
+    }
+
     /** Tells the program that started this process something that only it can do. */
     static void tell(String what) {
         news.add(what);
@@ -115,8 +121,12 @@ public class Main {
         java.io.FileDescriptor sharedFile = shared.getReadOnlyFileDescriptor();
         Settings settings = new Settings(new File(root, "data/system/settings.properties"), firstSettings());
         Downloads downloads = new Downloads(new File(root, "data/data/" + name + "/no_backup/capdroid-downloads.db"), name);
-        if (System.getenv("APKBOX_SIDE") != null) {
+        if (System.getenv("APKBOX_SIDE") != null || process() != null && !process().equals(name)) {
             android.os.SystemProperties.set("capdroid.hold", "1");      // until the bridge has made it the process of an isolated service, see Side.java
+        }
+        if (System.getenv("CAPDROID_UID") != null) {
+            int uid = Integer.parseInt(System.getenv("CAPDROID_UID"));
+            ProcessIdentity.set(uid, uid);
         }
         ActivityTasks tasks = ActivityTasks.get();
         first(tasks, options, start, name);
@@ -130,7 +140,11 @@ public class Main {
                 android.os.SystemClock.sleep(1);        // the bridge wants to be there first
             }
             BroadcastQueue.get().putSticky(BatteryService.stickyIntent());
-            thread.bindApplication(info.processName, info, null, null, false, ProviderInfoList.fromList(packages.providers(info.processName)), null, null, null, null,
+            String process = process() == null ? info.processName : process();
+            info.processName = process;
+            // Another process of this app shares its data, and the providers it reads may live in the default process.
+            List<ProviderInfo> providers = process.equals(name) ? packages.providers(process) : new ArrayList<>(packages.providers(null).stream().filter(p -> name.equals(p.packageName)).toList());
+            thread.bindApplication(process, info, null, null, false, ProviderInfoList.fromList(providers), null, null, null, null,
                     null, options.containsKey("debug") ? android.app.ApplicationThreadConstants.DEBUG_WAIT : android.app.ApplicationThreadConstants.DEBUG_OFF, false, false,
                     false, false, new Configuration(DeviceConfiguration.global()), CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, null /* no services: the bridge may have looked some up */, new Bundle(), "unknown", null, null,
                     without(options.get("framework"), info.targetSdkVersion), new long[0], new long[0], false, null, sharedFile, begun, begun);

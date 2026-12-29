@@ -2504,11 +2504,24 @@ class Home:
             self.board.change = lambda new: [self.choose(chosen(name, text, self.choices)) for name, text in new.items()] and None
         self.sides = load_module("sides").Sides(self.folder / "sides", self.bus, launch, self.settings_for)
         self.board.side = self.start_side
+        self.board.process = self.start_process
         self.board.start()
+
+    def app_code(self, app):
+        """The installed code of this app. microG's APK lives outside the instance, so the instance folder is the one to use."""
+        root = Path(os.environ.get("DROIDSIM_ROOT", Path.home() / ".apksim"))
+        installed = root / "run" / app["instance"] / "data/app"
+        return installed if installed.is_dir() else Path(app["apk"]).resolve().parent.parent
 
     def start_side(self, instance, name):
         app = next((a for a in self.reachable_apps().values() if a["instance"] == instance), None)
-        return app and self.sides.start(instance, app["package"], Path(app["apk"]).resolve().parent.parent, name)
+        return app and self.sides.start(instance, app["package"], self.app_code(app), name)
+
+    def start_process(self, instance, name):
+        app = next((a for a in self.reachable_apps().values() if a["instance"] == instance), None)
+        if not app:
+            return None
+        return self.sides.start_process(instance, app["package"], self.app_code(app), name)
 
     def settle(self, wish):
         """What `capdroid` and the Settings app ask of the phone."""
