@@ -297,6 +297,10 @@ unsafe fn linux(number: u64, a: [u64; 6]) -> i64 {
     errno::set(0);
     let r: i64 = match number {
         19..=25 | 29 | 34 | 35 | 46 | 48 | 57 | 59 | 62 | 65..=68 | 73 | 78..=80 | 82 | 279 => files::fcntl_free(number, a),
+        // Cronet asks for a timer by the system call, not by `timerfd_create`
+        85 => events::find(c"timerfd_create", a),
+        86 => events::find(c"timerfd_settime", a),
+        87 => events::find(c"timerfd_gettime", a),
         56 => files::openat(fd, path(1), a[2] as c_int, a[3] as c_uint) as i64,
         63 => events::read(fd, a[1] as _, a[2] as usize) as i64,
         64 => events::write(fd, a[1] as _, a[2] as usize) as i64,

@@ -8,11 +8,17 @@ import os, re, shutil, subprocess, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SRC, OUT = (Path(a).resolve() for a in sys.argv[1:3])
+if __name__ == "__main__":
+    SRC, OUT = (Path(a).resolve() for a in sys.argv[1:3])
+    SDK = Path(os.environ.get("ANDROID_HOME") or Path.home() / "Library/Android/sdk")
+    JDK = Path(os.environ.get("JAVA_HOME") or subprocess.run(["/usr/libexec/java_home", "-v", "21"], capture_output=True, text=True).stdout.strip())
+    BUILD_TOOLS = max((SDK / "build-tools").iterdir(), key=lambda p: [int(n) for n in re.findall(r"\d+", p.name)])
+else:
+    # pack.py imports only the boot manifest and system ELF-stub builder. No SDK,
+    # compiler or command-line arguments are needed to consume those definitions.
+    BUILD = Path(os.environ.get("CAPDROID_ENGINE_BUILD", HERE.parent / "build"))
+    SRC, OUT = BUILD / "src", BUILD / "out"
 HOME, JAVA, WORK = OUT / "home", OUT / "java", OUT / "app"
-SDK = Path(os.environ.get("ANDROID_HOME") or Path.home() / "Library/Android/sdk")
-JDK = Path(os.environ.get("JAVA_HOME") or subprocess.run(["/usr/libexec/java_home", "-v", "21"], capture_output=True, text=True).stdout.strip())
-BUILD_TOOLS = max((SDK / "build-tools").iterdir(), key=lambda p: [int(n) for n in re.findall(r"\d+", p.name)])
 BOOT = ["core-oj", "core-libart", "okhttp", "bouncycastle", "apache-xml", "core-icu4j", "framework", "framework-modules"]  # as in ../src/main.rs
 
 
@@ -62,6 +68,49 @@ def empty_libraries():
             run("clang", "-x", "c", "/dev/null", "-dynamiclib", "-arch", "arm64", "-mmacosx-version-min=14.4", "-install_name", f"@rpath/{to.name}", "-o", to)
 
 
+# Apps such as SoLoader look for these files under /system/lib64 before they ask the linker.
+# The linker answers for the libraries themselves, so each file is only a name it can find.
+SYSTEM_LIBRARIES = [
+    "libc.so", "libm.so", "libdl.so", "libstdc++.so", "liblog.so", "libz.so", "libandroid.so", "libjnigraphics.so",
+    "libEGL.so", "libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so", "libvulkan.so", "libOpenSLES.so", "libOpenMAXAL.so",
+    "libaaudio.so", "libamidi.so", "libmediandk.so", "libcamera2ndk.so", "libnativewindow.so", "libnativehelper.so",
+    "libsync.so", "libbinder_ndk.so", "libneuralnetworks.so", "libicu.so",
+]
+
+
+def system_stub(name):
+    """A shared library for arm64 whose only content is its own name."""
+    import struct
+    strings = b"\0" + name.encode() + b"\0"
+    # header, two program headers, the dynamic section, the strings
+    dynamic_at = 64 + 2 * 56
+    strings_at = dynamic_at + 5 * 16
+    dynamic = b"".join(struct.pack("<qQ", tag, value) for tag, value in (
+        (5, strings_at),   # DT_STRTAB
+        (10, len(strings)),  # DT_STRSZ
+        (14, 1),           # DT_SONAME
+        (6, 0),            # DT_SYMTAB, unused: nothing looks a symbol up in the file
+        (0, 0),
+    ))
+    body = dynamic + strings
+    size = strings_at + len(strings)
+    header = struct.pack("<16sHHIQQQIHHHHHH",
+                         b"\x7fELF\x02\x01\x01" + b"\0" * 9, 3, 183, 1, 0, 64, 0, 0, 64, 56, 2, 0, 0, 0)
+    load = struct.pack("<IIQQQQQQ", 1, 4, 0, 0, 0, size, size, 0x4000)  # PT_LOAD, read
+    dyn = struct.pack("<IIQQQQQQ", 2, 4, dynamic_at, dynamic_at, dynamic_at, len(dynamic), len(dynamic), 8)
+    return header + load + dyn + body
+
+
+def system_libraries(folder):
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in SYSTEM_LIBRARIES:
+        to = folder / name
+        data = system_stub(name)
+        if not to.exists() or to.read_bytes() != data:
+            to.write_bytes(data)
+
+
 def boot_image():
     """Android's own Java code as machine code, which every app maps."""
     folder = HOME / "boot"
@@ -107,6 +156,7 @@ def main():
             link(HOME / "system/usr" / name / file.name, file)
     link(HOME / "system/build.prop", HERE / "build.prop")
     link(HOME / "system/framework", HOME / "framework")
+    system_libraries(HOME / "system/lib64")
     run("cargo", "build", "--offline", "--release", "-p", "capdroid-engine", cwd=HERE.parent, env={**os.environ, "CARGO_TARGET_DIR": str(OUT / "cargo")})
     replace(OUT / "cargo/release/capdroid-engine", HOME / "bin/capdroid-engine")
     run("cargo", "build", "--offline", "--release", "--manifest-path", HERE.parent / "crates/paths/Cargo.toml", env={**os.environ, "CARGO_TARGET_DIR": str(OUT / "cargo")})

@@ -2156,6 +2156,7 @@ class Home:
                      "state": "running" if key in self.children or a["instance"] in self.outside else "",
                      **({"window": "used"} if self.desktop and a["instance"] == self.front else {})}
                     for key, a in sorted(apps.items())]
+            rows.extend(self.microg_settings_rows())
             text = json.dumps({"message": self.message, "apps": rows, "notifications": self.notifications(apps),
                                "shade": {"open": self.shade if self.over and not self.sheet else 0, "backdrop": self.backdrop},
                                "install": self.installing(),
@@ -2529,6 +2530,21 @@ class Home:
             return {}
         return {f"{i}/{p}": {"instance": i, "package": p, "apk": a} for i, p, a in zip(MICROG_INSTANCES, MICROG_PACKAGES, microg_apks())}
 
+    def microg_settings_rows(self):
+        """Expose the real settings activity, without treating GMS as a user-installed app.
+
+        This microG distribution deliberately has no LAUNCHER activity. The
+        launcher opens its exported settings activity via the cross-app bridge.
+        The provider remains managed by start_microg, never by open_now.
+        """
+        if not self.uses_microg:
+            return []
+        apk = microg_apks()[0]
+        if not apk.is_file():
+            return []
+        return [{"id": f"{MICROG_INSTANCES[0]}/{MICROG_PACKAGES[0]}", "apk": str(apk),
+                 "state": "", "managedActivity": "org.microg.gms.ui.MainSettingsActivity"}]
+
     def reachable_apps(self):
         return {**self.installed, **self.microg_apps()}
 
@@ -2553,16 +2569,32 @@ class Home:
     def show(self, instance):
         """An app opened a screen in this one, or home for None."""
         key = self.keys.get(instance)
+        previous = self.front
         if not instance:
             self.go_home()
         elif self.sheet and instance == self.over:
             return      # it is there, under the sheet
+        elif instance in self.microg:
+            # The Google credential provider and Play companion are managed in
+            # self.microg, not self.children or the launcher catalogue. A real
+            # provider activity can be resumed yet never become visible unless
+            # the phone explicitly connects its screen.
+            if self.microg[instance].poll() is not None:
+                return
+            self.opening[instance] = time.time() + 1
+            self.tell(show=instance, title="Google services" if instance == MICROG_INSTANCES[0] else "Play Store")
+            self.front = instance
+            self.tell(front=instance)
         elif key and self.is_running(key):
             self.opening[instance] = time.time() + 1
             self.front = instance
             self.tell(front=instance)
         elif key:
             self.open(key, start=lambda: None)
+        if previous in self.microg and previous != self.front:
+            # Only the temporary screen disappears; the provider process and
+            # its account data remain alive for the result callback.
+            self.tell(gone=previous)
 
     def shortcut(self, key, id):
         """The user chose a shortcut of an app on the home screen. Returns what went wrong, if anything."""
@@ -2860,6 +2892,11 @@ class Home:
 
     def needs_microg(self):
         """It runs while an app does that can use it, and always with push messages, which it receives."""
+        # A provider activity is not an idle background service. Keep its
+        # login task alive even while recents or the screen lock temporarily
+        # obscure the foreground window.
+        if self.front in self.microg or any(self.is_seen(instance) for instance in self.microg):
+            return True
         if read_config().get("microgPush"):
             return True
         apps = [self.installed[k] for among in (self.children, self.quiet) for k in list(among) if k in self.installed and self.is_running(k, among)]

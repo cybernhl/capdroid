@@ -337,6 +337,7 @@ class Control extends Thread {
     }
 
     private String type(String text) {
+        if (InputMethods.get().commitHostText(text)) return "";
         KeyEvent[] keys = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
         if (keys == null) {
             keys = new KeyEvent[] {new KeyEvent(SystemClock.uptimeMillis(), text, KeyCharacterMap.VIRTUAL_KEYBOARD, 0)};

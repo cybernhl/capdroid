@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <linux/membarrier.h>
+#include <sys/timerfd.h>
 #include "check.h"
 
 static long call6(long n, long a, long b, long c, long d, long e, long f) {
@@ -71,6 +72,10 @@ int test(void) {
   long p = call6(SYS_mmap, 0, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   CHECK(p > 0 && (*(char*)p = 1) && call(SYS_madvise, p, 16384, MADV_DONTNEED, 0) == 0 && *(char*)p == 0 && call(SYS_munmap, p, 16384, 0, 0) == 0);
   CHECK(syscall(SYS_membarrier, MEMBARRIER_CMD_QUERY, 0) > 0 && syscall(SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0) == 0);
+  // Cronet makes its timer with the system call
+  int timer = syscall(SYS_timerfd_create, CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+  struct itimerspec when = {{0, 0}, {0, 1000000}};
+  CHECK(timer >= 0 && syscall(SYS_timerfd_settime, timer, 0, (long)&when, 0) == 0 && syscall(SYS_close, timer, 0, 0, 0) == 0);
 
   // as a compiler in an app does: write code, run it, write it anew
   uint32_t* code = mmap(0, 65536, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

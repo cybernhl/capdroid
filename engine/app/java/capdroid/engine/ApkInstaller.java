@@ -21,7 +21,10 @@ class ApkInstaller {
         try (PackageParser2 parser = new PackageParser2(null, null, null, new PackageParser2.Callback() {
             @Override
             public boolean isChangeEnabled(long change, ApplicationInfo app) {
-                return true;
+                // Android turns these on only after a target SDK. Always answering yes rejects microG,
+                // which still targets 29 and has services with intent filters and no android:exported.
+                int after = android.content.pm.parsing.result.ParseInput.DeferredError.getTargetSdkForChange(change);
+                return after < 0 || app.targetSdkVersion > after;
             }
 
             @Override

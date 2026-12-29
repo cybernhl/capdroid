@@ -22,7 +22,7 @@ class WindowState {
     int viewVisibility, requestedVisibleTypes = WindowInsets.Type.defaultVisible(), width, height, drawn;
     /** When it was drawn first. */
     long since;
-    boolean removed, permanentlyHidden;
+    boolean removed, permanentlyHidden, hasGivenInsets;
     ActivityRecord activity;                    // null for windows that do not belong to one
     int touchableInsets;                        // what is touchable: ViewTreeObserver.InternalInsetsInfo
     final Region touchableRegion = new Region();

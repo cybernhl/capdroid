@@ -8,6 +8,13 @@ SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"; BT="$SDK/build-tools/36.0.0"; 
 JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home 2>/dev/null || echo "/Applications/Android Studio.app/Contents/jbr/Contents/Home")}"
 export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH" ANDROID_CLI_APKSIM=1
 B="$(mktemp -d /tmp/apkbox-apps-XXXXXX)"  # a short path: sockets allow 103 characters
+if [ -n "${CAPDROID_ENGINE:-}" ]; then
+  engine=("$CAPDROID_ENGINE")
+  export DROIDSIM_ROOT="$B/runs"
+  unset ANDROID_CLI_APKSIM
+else
+  engine=(android apksim --)
+fi
 make() (
   javac -nowarn -Xlint:-options --release 17 -cp "$JAR" -d "$B/$1/c" "$1"/src/*.java || exit 1
   find "$B/$1/c" -name '*.class' -print0 | xargs -0 "$BT/d8" --min-api 34 --lib "$JAR" --output "$B/$1"
@@ -30,7 +37,7 @@ for each in "${phones[@]}"; do
   cat "$B/$number.txt"
   for app in one two three; do
     [ -n "${LOG:-}" ] && grep -hE "apkbox-bridge *:|capdroid bridge: .*failed|FATAL" "$B/apps-$app-$number.log" 2>/dev/null | sed "s/^.*apkbox-bridge *: /$app: /" | head -"$LOG"
-    android apksim -- reset "apps-$app-$number" >/dev/null 2>&1; rm -f ~/.apksim/run/"apps-$app-$number"/.lock; rmdir ~/.apksim/run/"apps-$app-$number" 2>/dev/null
+    "${engine[@]}" reset "apps-$app-$number" >/dev/null 2>&1; rm -f "${DROIDSIM_ROOT:-$HOME/.apksim}"/run/"apps-$app-$number"/.lock; rmdir "${DROIDSIM_ROOT:-$HOME/.apksim}"/run/"apps-$app-$number" 2>/dev/null
   done
 done
 if [ $code = 0 ] && [ -z "${KEEP:-}" ]; then rm -rf "$B"; else echo "logs: $B"; fi

@@ -51,7 +51,10 @@ class Dispatch(unittest.TestCase):
         with patch.dict(os.environ, {"CAPDROID_ENGINE": NATIVE}):
             self.assertEqual(
                 self.module["environment"](base),
-                {"HOME": base["HOME"], "DROIDSIM_ROOT": base["DROIDSIM_ROOT"]},
+                # Native mode removes only the legacy CLI opt-in. The phone's
+                # explicitly supplied bridge is required for cross-app IPC.
+                {"HOME": base["HOME"], "DROIDSIM_ROOT": base["DROIDSIM_ROOT"],
+                 "DYLD_INSERT_LIBRARIES": base["DYLD_INSERT_LIBRARIES"]},
             )
         self.assertEqual(self.module["environment"](base), {**base, "ANDROID_CLI_APKSIM": "1"})
         self.assertEqual(base["ANDROID_CLI_APKSIM"], "old")
@@ -94,6 +97,64 @@ class Dispatch(unittest.TestCase):
                 self.assertEqual(self.module["main"](args), 0)
                 command.assert_called_once()
                 self.assertEqual(handlers["command"](["version"]), [NATIVE, "version"])
+
+    def test_google_provider_activity_has_a_screen_and_returns_to_requester(self):
+        home = self.module["Home"].__new__(self.module["Home"])
+        provider = self.module["MICROG_INSTANCES"][0]
+        requester = "com.twitter.android"
+        home.microg = {provider: Mock(**{"poll.return_value": None})}
+        home.children = {requester: Mock(**{"poll.return_value": None})}
+        home.front, home.keys, home.opening = requester, {requester: requester}, {}
+        home.sheet, home.over = None, None
+        home.tell = Mock()
+        home.is_seen = lambda instance: home.front == instance
+        home.show(provider)
+        self.assertEqual(home.front, provider)
+        self.assertEqual(home.tell.call_args_list[0].kwargs, {"show": provider, "title": "Google services"})
+        self.assertEqual(home.tell.call_args_list[1].kwargs, {"front": provider})
+        self.assertTrue(home.needs_microg())
+        home.tell.reset_mock()
+        home.show(requester)
+        self.assertEqual(home.front, requester)
+        self.assertEqual(home.tell.call_args_list[0].kwargs, {"front": requester})
+        self.assertEqual(home.tell.call_args_list[1].kwargs, {"gone": provider})
+        self.assertIn(provider, home.microg)
+
+    def test_dead_google_provider_is_not_foregrounded(self):
+        home = self.module["Home"].__new__(self.module["Home"])
+        provider = self.module["MICROG_INSTANCES"][0]
+        home.microg = {provider: Mock(**{"poll.return_value": 1})}
+        home.front, home.keys = "requester", {}
+        home.sheet, home.over = None, None
+        home.tell = Mock()
+        home.show(provider)
+        self.assertEqual(home.front, "requester")
+        home.tell.assert_not_called()
+
+    def test_foreground_provider_is_kept_alive_when_temporarily_obscured(self):
+        home = self.module["Home"].__new__(self.module["Home"])
+        provider = self.module["MICROG_INSTANCES"][0]
+        home.microg = {provider: Mock(**{"poll.return_value": None})}
+        home.front = provider
+        home.is_seen = lambda instance: False
+        self.assertTrue(home.needs_microg())
+
+    def test_microg_settings_entry_uses_managed_provider_not_installed_apps(self):
+        home = self.module["Home"].__new__(self.module["Home"])
+        home.uses_microg = True
+        apk = self.module["microg_apks"]()[0]
+        apk.parent.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(home.microg_settings_rows(), [])
+        apk.touch()
+        row, = home.microg_settings_rows()
+        provider = self.module["MICROG_INSTANCES"][0]
+        self.assertEqual(row["id"], f"{provider}/com.google.android.gms")
+        self.assertEqual(row["apk"], str(apk))
+        self.assertEqual(row["managedActivity"], "org.microg.gms.ui.MainSettingsActivity")
+        self.assertIn(row["id"], home.microg_apps())
+        self.assertNotIn(row["id"], self.module["installed_apps"]())
+        home.uses_microg = False
+        self.assertEqual(home.microg_settings_rows(), [])
 
 
 if __name__ == "__main__":

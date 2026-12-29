@@ -308,9 +308,11 @@ public class HomeActivity extends Activity {
       App app = known.get(id);
       if (app == null || app.info != info) { saveIcon(id, info); String apk = o.getString("apk"); worker.execute(() -> saveSplash(id, apk)); }
       boolean used = "used".equals(o.optString("window"));
-      if (app == null || app.info != info || app.running != running || app.used != used) {
+      String managed = o.optString("managedActivity", null);
+      if (app == null || app.info != info || app.running != running || app.used != used || !java.util.Objects.equals(app.managedActivity, managed)) {
         known.put(id, app = new App(id, info, running));
         app.used = used;
+        app.managedActivity = managed;
       }
       found.add(app);
       byId.put(app.id, app);

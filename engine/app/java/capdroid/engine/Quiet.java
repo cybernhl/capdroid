@@ -26,6 +26,7 @@ import java.util.Map;
  */
 class Quiet {
     static void add(Map<String, Service> services) {
+        services.putIfAbsent("storagestats", StorageStatistics.service());
         String[][] names = {
             {"permissionmgr", "android.permission.IPermissionManager"}, {"permission", "android.os.IPermissionController"}, {"permission_checker", "android.permission.IPermissionChecker"},
             {"appops", "com.android.internal.app.IAppOpsService"}, {"user", "android.os.IUserManager"}, {"power", "android.os.IPowerManager"},
@@ -50,7 +51,7 @@ class Quiet {
             {"telephony.registry", "com.android.internal.telephony.ITelephonyRegistry"}, {"isub", "com.android.internal.telephony.ISub"}, {"role", "android.app.role.IRoleManager"},
             {"slice", "android.app.slice.ISliceManager"}, {"media.camera", "android.hardware.ICameraService"}, {"bluetooth_manager", "android.bluetooth.IBluetoothManager"},
             {"hardware_properties", "android.os.IHardwarePropertiesManager"}, {"print", "android.print.IPrintManager"}, {"servicediscovery", "android.net.nsd.INsdManager"},
-            {"storagestats", "android.app.usage.IStorageStatsManager"}, {"domain_verification", "android.content.pm.verify.domain.IDomainVerificationManager"},
+            {"domain_verification", "android.content.pm.verify.domain.IDomainVerificationManager"},
             {"grammatical_inflection", "android.app.IGrammaticalInflectionManager"}, {"crossprofileapps", "android.content.pm.ICrossProfileApps"},
             {"usb", "android.hardware.usb.IUsbManager"}, {"time_detector", "android.app.timedetector.ITimeDetectorService"}, {"performance_hint", "android.os.IHintManager"},
             {"textclassification", "android.service.textclassifier.ITextClassifierService"}, {"translation", "android.view.translation.ITranslationManager"},

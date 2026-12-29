@@ -14,6 +14,7 @@ import android.view.IWindow;
 import android.view.IWindowManager;
 import android.view.IWindowSession;
 import android.view.InputChannel;
+import android.view.InsetsSource;
 import android.view.InsetsState;
 import android.view.SurfaceControl;
 import android.view.View;
@@ -62,9 +63,11 @@ class WindowManagerState {
             .on("updateRequestedVisibleTypes", a -> {
                 WindowState w = forClient(((IWindow) a[0]).asBinder());
                 if (w != null) {
+                    int changed = w.requestedVisibleTypes ^ (Integer) a[1];
                     w.requestedVisibleTypes = (Integer) a[1];
-                    if (w.attrs.type <= WindowManager.LayoutParams.LAST_APPLICATION_WINDOW) {
-                        InputMethods.get().imeVisible((w.requestedVisibleTypes & WindowInsets.Type.ime()) != 0);
+                    if ((changed & WindowInsets.Type.ime()) != 0 && w == focused()
+                            && w.attrs.type <= WindowManager.LayoutParams.LAST_APPLICATION_WINDOW) {
+                        InputMethods.get().imeVisible(w.token(), (w.requestedVisibleTypes & WindowInsets.Type.ime()) != 0);
                     }
                 }
                 return null;
@@ -205,6 +208,12 @@ class WindowManagerState {
     /** Works out where a window lies now, and what it gets to know. */
     synchronized void fillResult(WindowState w, WindowRelayoutResult result) {
         InsetsState insets = SystemBars.insetsState();
+        // The keyboard provides the IME inset. Feeding its own inset back
+        // into its layout makes its measurement depend on its previous size.
+        if (w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD
+                || w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG) {
+            insets.removeSource(InsetsSource.ID_IME);
+        }
         Rect screen = DeviceConfiguration.screen();
         ActivityRecord r = w.activity;
         w.frames.attachedFrame = w.parent == null ? null : w.parent.frame();
@@ -272,10 +281,13 @@ class WindowManagerState {
     /** How tall the on-screen keyboard is now, or 0 when it is hidden. */
     synchronized int imeHeight() {
         for (WindowState w : all.values()) {
-            if (w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD && w.shown()) {
-                int top = w.contentInsets.top > 0 ? w.contentInsets.top : w.visibleInsets.top;
-                int height = w.frames.frame.height();
-                return top > 0 && top < height ? height - top : 0;
+            if (w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD && w.shown() && w.hasGivenInsets) {
+                Rect frame = w.frames.frame;
+                int top = w.contentInsets.top;
+                if (top >= 0 && top < frame.height()) {
+                    Rect screen = DeviceConfiguration.screen();
+                    return Math.max(0, Math.min(screen.height(), screen.bottom - frame.top - top));
+                }
             }
         }
         return 0;
@@ -286,7 +298,7 @@ class WindowManagerState {
         int now = imeHeight();
         if (now != lastIme) {
             lastIme = now;
-            onDisplayChanged(List.of());
+            dispatchWindowResizes(false);
         }
     }
 
@@ -310,9 +322,8 @@ class WindowManagerState {
             if (w.surface != null) {
                 Rect at = w.frames.frame, more = w.attrs.surfaceInsets;
                 t.setPosition(w.surface, at.left - more.left, at.top - more.top).setLayer(w.surface, z + 1).setVisibility(w.surface, w.shown());
-                int top = w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD
-                        ? (w.contentInsets.top > 0 ? w.contentInsets.top : w.visibleInsets.top) : 0;
-                if (top > 0 && top < at.height()) {
+                if (w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD) {
+                    int top = w.hasGivenInsets ? Math.max(0, Math.min(at.height(), w.visibleInsets.top)) : 0;
                     t.setCrop(w.surface, new Rect(0, top, at.width(), at.height()));
                 }
             }
@@ -341,25 +352,32 @@ class WindowManagerState {
                 w.channel.dispose();
             }
             focus();
+            if (w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD) imeInsets();
         }
         return null;
     }
 
     /** The screen is different now: every window gets a new place and hears of it. */
     void onDisplayChanged(List<?> none) {
+        dispatchWindowResizes(true);
+    }
+
+    private void dispatchWindowResizes(boolean displayChanged) {
         List<ClientTransactionItem> items = new ArrayList<>();
         synchronized (this) {
             for (WindowState w : windows()) {
+                if (!displayChanged && (w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD
+                        || w.attrs.type == WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG)) continue;
                 WindowRelayoutResult result = new WindowRelayoutResult();
                 fillResult(w, result);
-                items.add(new WindowStateResizeItem(w.client, result.frames, false, result.mergedConfiguration, result.insetsState, true, 0, 0, false, false, result.activityWindowInfo));
+                items.add(new WindowStateResizeItem(w.client, result.frames, false, result.mergedConfiguration, result.insetsState, displayChanged, 0, 0, false, false, result.activityWindowInfo));
             }
             stack();
         }
         if (!items.isEmpty()) {
             ActivityTasks.get().scheduleProcess("display", items.toArray(new ClientTransactionItem[0]));
         }
-        synchronized (watchers) {
+        if (displayChanged) synchronized (watchers) {
             for (IRotationWatcher w : watchers) {
                 try {
                     w.onRotationChanged(DeviceConfiguration.rotation());
@@ -376,6 +394,7 @@ class WindowManagerState {
     private synchronized Object insets(IWindow window, int what, Rect content, Rect visible, Region region) {
         WindowState w = all.get(window.asBinder());
         if (w != null) {
+            w.hasGivenInsets = true;
             w.contentInsets.set(content == null ? new Rect() : content);
             w.visibleInsets.set(visible == null ? new Rect() : visible);
             touchable(window, what, what == 1 ? content : visible, region);
@@ -427,6 +446,9 @@ class WindowManagerState {
             return;
         }
         ViewRootImpl before = told == null ? null : root(told), after = now == null ? null : root(now);
+        if (told != null && (now == null || now.attrs.type != WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG)) {
+            InputMethods.get().windowLostFocus(told.token());
+        }
         told = now != null && after == null ? null : now;
         if (before != null) {
             before.windowFocusChanged(false);
