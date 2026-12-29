@@ -18,11 +18,13 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * A service whose android:process is not this process runs in a process of its own. The phone starts that process
- * (sides.py) when the app connects, and the two talk through the bus. Isolated services stay in Side.
+ * On CapDroid's own engine, a service whose android:process is not this process runs in a process of its own.
+ * The phone starts that process (sides.py) when the app connects, and the two talk through the bus.
+ * Isolated services stay in Side. If no companion can be started, the service runs in this process, as Side does.
  *
- * microG's Google sign-in needs this: LoginActivity waits for DroidGuard, and DroidGuard waits for a Volley reply
+ * microG's Google sign-in needs the split: LoginActivity waits for DroidGuard, and DroidGuard waits for a Volley reply
  * delivered on the main thread. In one process that reply never arrives, because the main thread is the one waiting.
+ * apksim keeps other named processes in the app, so this routing stays off there.
  */
 final class Elsewhere {
     /** The process name if this is such a process, else null. */
@@ -42,16 +44,31 @@ final class Elsewhere {
 
     private static final class Client {
         final IBinder token = new android.os.Binder();
-        final Object connection;
-        final Intent intent;
-        Client(Object connection, Intent intent) { this.connection = connection; this.intent = intent; }
+        final Method method;
+        final Object real;
+        final Object[] args;
+        boolean inside;
+        Client(Method method, Object real, Object[] args) { this.method = method; this.real = real; this.args = args; }
+        Object connection() { return args[4]; }
+        Intent intent() { return (Intent) args[2]; }
     }
 
     private static final Map<String, Process> processes = new HashMap<>();
 
+    /** Own engine only. apksim has no companion processes for a named android:process. */
+    private static boolean own() {
+        try {
+            Object manager = Hidden.call(Hidden.type("android.os.ServiceManager"), "getService", null, new Class<?>[] {String.class}, "activity");
+            return manager != null && manager.getClass().getName().startsWith("capdroid.engine.");
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /** Takes the call if the intent means a service of this app that belongs in another process. */
-    static boolean bind(Method method, Object[] args) {
-        if (Bridge.bus == null || Hidden.app() == null) return false;
+    static boolean bind(Method method, Object real, Object[] args) {
+        if (!own() || Bridge.bus == null || Hidden.app() == null) return false;
+        if ((((Long) args[5]).intValue() & android.content.Context.BIND_AUTO_CREATE) == 0) return false;
         Intent intent = (Intent) args[2];
         String target = intent.getComponent() != null ? intent.getComponent().getPackageName() : intent.getPackage();
         if (target != null && !target.equals(Hidden.self())) return false;
@@ -60,8 +77,9 @@ final class Elsewhere {
         if (info == null || !info.packageName.equals(Hidden.self()) || (info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0) return false;
         String here = NAME != null ? NAME : Hidden.app().getApplicationInfo().processName;
         if (info.processName == null || info.processName.equals(here)) return false;
-        Intent bound = new Intent(intent).setComponent(new ComponentName(info.packageName, info.name));
-        Client client = new Client(args[4], bound);
+        Object[] own = args.clone();
+        own[2] = new Intent(intent).setComponent(new ComponentName(info.packageName, info.name));
+        Client client = new Client(method, real, own);
         synchronized (processes) {
             Process it = processes.computeIfAbsent(info.processName, Process::new);
             it.clients.put(((IInterface) args[4]).asBinder(), client);
@@ -73,21 +91,25 @@ final class Elsewhere {
     private static void connect(Process it, Client client) {
         Link link = reach(it);
         if (link == null) {
-            Bridge.log("no process for " + it.name, null);
-            Hooks.connected(client.connection, client.intent.getComponent(), null, true);
+            Bridge.log("no process for " + it.name + ", so it runs in this process", null);
+            synchronized (processes) {
+                if (!it.clients.containsValue(client)) return;
+                client.inside = true;
+            }
+            Hidden.invoke(client.method, client.real, client.args);
             return;
         }
         try {
             Hooks.ask(link, Desk.BIND, data -> {
                 data.writeStrongBinder(client.token);
-                data.writeInt(android.content.Context.BIND_AUTO_CREATE);
-                client.intent.writeToParcel(data, 0);
+                data.writeInt(((Long) client.args[5]).intValue());
+                client.intent().writeToParcel(data, 0);
             }, reply -> {
                 ComponentName name = reply.readTypedObject(ComponentName.CREATOR);
                 IBinder binder = reply.readStrongBinder();
                 boolean wanted;
                 synchronized (processes) { wanted = it.clients.containsValue(client); }
-                if (wanted) Hooks.connected(client.connection, name, binder);
+                if (wanted) Hooks.connected(client.connection(), name, binder);
                 else Hooks.tell(link, Desk.UNBIND, client.token);
                 return null;
             });
@@ -101,8 +123,9 @@ final class Elsewhere {
             if (it.link != null && it.link.alive()) return it.link;
             Link link;
             String app = Hidden.self();
-            if (it.name.equals(app)) {
-                // The default process is the app itself, already on the bus.
+            String here = Hidden.app() == null ? null : Hidden.app().getApplicationInfo().processName;
+            if (it.name.equals(app) || it.name.equals(here)) {
+                // The default process is the app itself, already on the bus under the package name.
                 link = Bridge.bus.to(app);
             } else {
                 JSONObject answer;
@@ -114,6 +137,7 @@ final class Elsewhere {
                 if (answer == null) return null;
                 link = Bridge.bus.side(answer.optInt("number"), it.name);
             }
+            if (link == null) return null;
             synchronized (processes) { it.link = link; }
             return link;
         }
@@ -133,7 +157,8 @@ final class Elsewhere {
             }
         }
         if (client == null) return false;
-        if (link != null) {
+        if (client.inside) Hidden.invoke(client.method, client.real, client.args);
+        else if (link != null) {
             Link to = link;
             IBinder token = client.token;
             work.execute(() -> Hooks.tell(to, Desk.UNBIND, token));
@@ -146,7 +171,7 @@ final class Elsewhere {
             for (Process it : processes.values()) {
                 if (it.link != link) continue;
                 it.link = null;
-                for (Client each : it.clients.values()) Hooks.connected(each.connection, each.intent.getComponent(), null, true);
+                for (Client each : it.clients.values()) Hooks.connected(each.connection(), each.intent().getComponent(), null, true);
                 return;
             }
         }

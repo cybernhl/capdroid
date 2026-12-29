@@ -241,7 +241,7 @@ final class Hooks {
             case "bindServiceInstance": {
                 Intent intent = (Intent) args[2];
                 if (Side.bind(method, activities, args)) return 1;
-                if (Elsewhere.bind(method, args)) return 1;
+                if (Elsewhere.bind(method, activities, args)) return 1;
                 Apps.App app = target(intent);
                 if (app != null) return bind(app, new Intent(intent), (String) args[3], args[4], ((Long) args[5]).intValue());
                 break;

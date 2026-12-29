@@ -2142,6 +2142,8 @@ class Home:
                     del self.children[key]
                     self.ended[key] = time.time()
                     if not self.is_running(key, self.quiet):    # else it runs again already, and those files are its own
+                        if self.board:
+                            self.sides.end(key.split("/")[0])
                         self.forget_files(key.split("/")[0])
                 finally:
                     self.waking.release()
@@ -2509,8 +2511,7 @@ class Home:
 
     def app_code(self, app):
         """The installed code of this app. microG's APK lives outside the instance, so the instance folder is the one to use."""
-        root = Path(os.environ.get("DROIDSIM_ROOT", Path.home() / ".apksim"))
-        installed = root / "run" / app["instance"] / "data/app"
+        installed = RUNS / app["instance"] / "data/app"
         return installed if installed.is_dir() else Path(app["apk"]).resolve().parent.parent
 
     def start_side(self, instance, name):
@@ -2678,6 +2679,10 @@ class Home:
                     self.play_until = time.time() + PLAY_SECONDS
                 else:
                     self.background(self.end_microg)
+            if self.board:
+                for instance, process in list(self.microg.items()):
+                    if process.poll() is not None:
+                        self.sides.end(instance)
             for instance, key in list(self.keys.items()):
                 now = time.time()
                 try:
@@ -2762,6 +2767,8 @@ class Home:
             process.kill()
             process.wait(10)
             self.ended[key] = time.time()
+            if self.board:
+                self.sides.end(instance)
             self.forget_files(instance)
         if self.desktop:
             self.tell(gone=instance)    # its window was minimized
@@ -3158,6 +3165,8 @@ class Home:
             return self.message
 
     def stop(self, process, instance):
+        if self.board:
+            self.sides.end(instance)
         if process.poll() is None:
             self.closing.add(instance)
             try:

@@ -172,7 +172,9 @@ final class Bus {
             Sockets.close(fd);
             return null;
         }
-        Link link = new Link(fd, name, number);
+        // The other end is this app. Desk and the package hooks treat the peer as a package.
+        String peer = Hidden.self();
+        Link link = new Link(fd, peer == null || peer.isEmpty() ? name : peer, number);
         link.run();
         return link;
     }

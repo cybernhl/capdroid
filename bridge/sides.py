@@ -20,6 +20,7 @@ class Sides:
         """launch(args, log, settings) starts apksim."""
         self.folder, self.bus, self.launch, self.settings_for = Path(folder), Path(bus), launch, settings_for
         self.running = {}       # number -> (instance, process)
+        self.starting = {}      # (instance, process name) -> Event, while that companion is starting
         self.next = FIRST
         self.lock = threading.Lock()
         shutil.rmtree(self.folder, ignore_errors=True)  # it does not follow links
@@ -61,10 +62,34 @@ class Sides:
         """Start another process of the app, sharing its data. NAME is the android:process value. Returns its number, or None."""
         parent = Path(code).parent.parent
         uid = parent / "data/system/uids" / package
+        key = (instance, name)
         with self.lock:
-            for number, (of, process) in self.running.items():
-                if of == instance and process.poll() is None and (self.bus / str(number)).is_file() and (self.bus / str(number)).read_text() == name:
-                    return number
+            waiting = self.starting.get(key)
+            if waiting is None:
+                for number, (of, process) in self.running.items():
+                    mark = self.bus / f"{number}.process"
+                    if of == instance and process.poll() is None and mark.is_file() and mark.read_text() == name:
+                        return number
+                waiting = self.starting[key] = threading.Event()
+                starter = True
+            else:
+                starter = False
+        if not starter:
+            waiting.wait(wait + 5)
+            with self.lock:
+                for number, (of, process) in self.running.items():
+                    mark = self.bus / f"{number}.process"
+                    if of == instance and process.poll() is None and mark.is_file() and mark.read_text() == name:
+                        return number
+            return None
+        try:
+            return self.launch_process(instance, package, code, name, parent, uid, wait)
+        finally:
+            with self.lock:
+                self.starting.pop(key, None)
+            waiting.set()
+
+    def launch_process(self, instance, package, code, name, parent, uid, wait):
         for _ in range(3):
             with self.lock:
                 for _ in range(LAST - FIRST + 1):
@@ -73,7 +98,17 @@ class Sides:
                         break
                 sandbox = self.folder / "run" / str(number)
                 (sandbox / "data/system").mkdir(parents=True)
-                (sandbox / "data/app").symlink_to(code)
+                # A real folder, with each installed package linked. The engine writes WebView's support library
+                # into data/app on every start; a link of the whole folder would write that into the app's own copy.
+                apps = sandbox / "data/app"
+                apps.mkdir(parents=True)
+                if Path(code).is_dir():
+                    for installed in Path(code).iterdir():
+                        dest = apps / installed.name
+                        if installed.name.startswith("com.android.webview-") or installed.name.startswith("com.google.android.inputmethod.latin-"):
+                            shutil.copytree(installed, dest, symlinks=True)
+                        else:
+                            dest.symlink_to(installed)
                 for known in ("packages.json", "features"):
                     with contextlib.suppress(FileNotFoundError):
                         shutil.copy(Path(code).parent / "system" / known, sandbox / "data/system")
@@ -83,13 +118,17 @@ class Sides:
                     shutil.copytree(parent / "data/system/uids", sandbox / "data/system/uids", dirs_exist_ok=True)
                 for place in (f"data/data/{package}", f"data/user_de/0/{package}"):
                     source, dest = parent / place, sandbox / place
+                    source.mkdir(parents=True, exist_ok=True)
                     dest.parent.mkdir(parents=True, exist_ok=True)
-                    if source.exists() and not dest.exists():
+                    if not dest.exists():
                         dest.symlink_to(source)
-                (self.bus / str(number)).write_text(name)
+                # The bus tells callers apart by package. A companion is the same app, so a non-exported service accepts it.
+                (self.bus / str(number)).write_text(package)
+                (self.bus / f"{number}.process").write_text(name)
                 settings = {k: v for k, v in self.settings_for(instance).items() if k not in ("APKBOX_INSTANCE", "APKBOX_PHOTOS")}
-                settings.update(CAPDROID_PROCESS=name, APKBOX_PROCESS_NUMBER=str(number), APKBOX_PROCESS_INSTANCE=instance,
+                settings.update(CAPDROID_PROCESS=name, APKBOX_PROCESS_NUMBER=str(number), APKBOX_PROCESS_INSTANCE=instance, APKBOX_REST="1",
                                 DROIDSIM_ROOT=str(self.folder), DROIDSIM_CACHE_DIR=os.environ.get("DROIDSIM_CACHE_DIR", str(Path.home() / ".apksim/cache")))
+                # Same uid the app already has. The copied uid file makes ProcessIdentity agree; this keeps them equal if the copy is late.
                 if uid.is_file():
                     settings["CAPDROID_UID"] = uid.read_text().strip()
                 run = ["run", package, "--instance", str(number), "--no-activity", "--headless"]
@@ -112,7 +151,7 @@ class Sides:
 
     def clean(self, number, process, sandbox):
         process.wait()
-        for file in (str(number), f"{number}.sock", f"{number}.app"):
+        for file in (str(number), f"{number}.sock", f"{number}.app", f"{number}.process", f"{number}.screen"):
             (self.bus / file).unlink(missing_ok=True)
         shutil.rmtree(sandbox, ignore_errors=True)
         with self.lock:

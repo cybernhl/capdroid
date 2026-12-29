@@ -73,11 +73,7 @@ class ActiveServices {
     private static ServiceInfo find(Intent intent, String type) {
         for (InstalledPackages.Match m : InstalledPackages.current().find("service", intent, type, 0)) {
             if (m.app().name().equals(AppRunner.app) || InputMethods.PACKAGE.equals(m.app().name()) && InputMethods.SERVICE.equals(m.info().name)) {
-                ServiceInfo info = (ServiceInfo) m.info();
-                // A service of another process of this app runs there, not here. See the bridge.
-                if (info.processName == null || info.processName.equals(Main.process())) {
-                    return info;
-                }
+                return (ServiceInfo) m.info();
             }
         }
         return null;
