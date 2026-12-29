@@ -3,6 +3,7 @@ package dev.apkbox.bridge;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.ComponentName;
+import android.credentials.CredentialOption;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.IInterface;
@@ -28,11 +29,11 @@ final class Pending {
             if (source != null && request >= 0) return Activities.remotePending(remote, code, fill, type, source, who, request, mask, flags);
             return sendRemote(remote, code, fill, type, finished);
         }
-        return sendLocal(sender, code, fill, type, finished, source, who, request, mask, flags, options, null, null, null, 0);
+        return sendLocal(sender, code, fill, type, finished, source, who, request, mask, flags, options, null, null, null, 0, null);
     }
 
     private static int sendLocal(Object sender, int code, Intent fill, String type, Object finished, IBinder source, String who, int request, int mask, int flags, Bundle options,
-                                 Link resultCaller, ComponentName asking, IBinder result, int task) {
+                                 Link resultCaller, ComponentName asking, IBinder result, int task, CredentialOption selected) {
         Object record = record(sender), key = record == null ? null : Hidden.get(record.getClass(), "key", record);
         Intent own = key == null ? null : (Intent) Hidden.get(key.getClass(), "requestIntent", key);
         int kind = key == null ? 0 : (Integer) Hidden.get(key.getClass(), "type", key), made = key == null ? 0 : (Integer) Hidden.get(key.getClass(), "flags", key);
@@ -50,6 +51,14 @@ final class Pending {
             synchronized (all) {
                 if ((Boolean) Hidden.get(record.getClass(), "canceled", record)) return CANCELED;
                 if ((made & PendingIntent.FLAG_ONE_SHOT) != 0) Hidden.run(all, "cancel", sender);
+            }
+            // Only the broker can pass a selected option. Change the launch copy
+            // after fillIn, which otherwise keeps the creator's cached extras.
+            if (selected != null && intent.getComponent() != null) {
+                ComponentName target = intent.getComponent();
+                GoogleIdLaunch.apply(target.getPackageName(), target.getClassName(), resultCaller.peer,
+                        selected.getCredentialRetrievalData()::getString, selected.getCandidateQueryData()::getString,
+                        intent::putExtra);
             }
             return Activities.openPending(resultCaller, intent, resolved, asking, result, task);
         }
@@ -122,10 +131,10 @@ final class Pending {
     }
 
     /** A credential broker consumes a provider's own PendingIntent only after selection. */
-    static int sendCredential(PendingIntent token, Intent fill, Link caller, ComponentName asking, IBinder result, int task) {
+    static int sendCredential(PendingIntent token, Intent fill, Link caller, ComponentName asking, IBinder result, int task, CredentialOption selected) {
         Object sender = Hidden.run(token, "getTarget");
         if (sender == null || remote(sender) || token.isImmutable()) return CANCELED;
-        return sendLocal(sender, 0, fill, null, null, null, null, -1, 0, 0, null, caller, asking, result, task);
+        return sendLocal(sender, 0, fill, null, null, null, null, -1, 0, 0, null, caller, asking, result, task, selected);
     }
 
     /** Resolve and consume the creator's token here, not in the untrusted holder's process. */
@@ -140,7 +149,7 @@ final class Pending {
         ComponentName asking = data.readTypedObject(ComponentName.CREATOR);
         IBinder result = data.readStrongBinder();
         int task = data.readInt();
-        return sendLocal(sender, code, fill, type, null, null, null, -1, mask, flags, null, caller, asking, result, task);
+        return sendLocal(sender, code, fill, type, null, null, null, -1, mask, flags, null, caller, asking, result, task, null);
     }
 
     static Object stub(String type, IBinder binder) { return Hidden.call(Hidden.type(type + "$Stub"), "asInterface", null, new Class<?>[] {IBinder.class}, binder); }

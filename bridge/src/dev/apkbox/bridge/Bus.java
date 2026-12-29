@@ -148,6 +148,16 @@ final class Bus {
         link.run();
     }
 
+    /** Sensitive account calls also require the OS peer to own the package's listening socket.
+     * The UID sent in the greeting alone is insufficient. Close the probe without a greeting. */
+    boolean isMainPeer(Link link) {
+        if (link == null || !link.alive() || link.pid <= 0 || known(link.peer) != link.uid) return false;
+        int fd = Sockets.connect(file(link.uid + ".sock").getPath());
+        if (fd < 0) return false;
+        try { return Sockets.peer(fd) == link.pid; }
+        finally { Sockets.close(fd); }
+    }
+
     /** A link to another app, or null if it is not running. */
     Link to(String app) {
         synchronized (links) {

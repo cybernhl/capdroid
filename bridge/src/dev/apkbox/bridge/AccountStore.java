@@ -135,9 +135,9 @@ final class AccountStore {
         return true;
     }
 
-    synchronized int visibility(Account account, String app) {
+    synchronized int declaredVisibility(Account account, String app) {
         String value = get(account, "visibility", app);
-        return value == null ? AccountManager.VISIBILITY_NOT_VISIBLE : Integer.parseInt(value);
+        return value == null ? AccountManager.VISIBILITY_UNDEFINED : Integer.parseInt(value);
     }
 
     synchronized Map<String, Integer> visibility(Account account) {
@@ -146,14 +146,5 @@ final class AccountStore {
             while (cursor.moveToNext()) result.put(cursor.getString(0), Integer.parseInt(cursor.getString(1)));
         }
         return result;
-    }
-
-    synchronized Account[] visible(String type, String app) {
-        List<Account> found = new ArrayList<>();
-        for (Account account : list(type)) {
-            int value = visibility(account, app);
-            if (value == AccountManager.VISIBILITY_VISIBLE || value == AccountManager.VISIBILITY_USER_MANAGED_VISIBLE) found.add(account);
-        }
-        return found.toArray(new Account[0]);
     }
 }
