@@ -156,6 +156,24 @@ class Dispatch(unittest.TestCase):
         home.uses_microg = False
         self.assertEqual(home.microg_settings_rows(), [])
 
+    def test_microg_store_entry_uses_managed_companion(self):
+        home = self.module["Home"].__new__(self.module["Home"])
+        home.uses_microg = True
+        services, store = self.module["microg_apks"]()
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.touch()
+        row, = home.microg_settings_rows()
+        self.assertEqual(row, {"id": "apkbox-home-store/com.android.vending", "apk": str(store),
+                               "state": "", "managedActivity": "org.microg.vending.ui.MainActivity"})
+        self.assertIn(row["id"], home.microg_apps())
+        self.assertNotIn(row["id"], self.module["installed_apps"]())
+        services.touch()
+        settings, again = home.microg_settings_rows()
+        self.assertEqual(settings["id"], "apkbox-home-gms/com.google.android.gms")
+        self.assertEqual(again, row)
+        home.uses_microg = False
+        self.assertEqual(home.microg_settings_rows(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

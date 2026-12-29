@@ -50,6 +50,10 @@ class AppProcess {
     }
 
     static void endWhenIdle() {
+        // A provider such as microG serves other apps after its screens close, until the phone ends it.
+        if (System.getenv("CAPDROID_STAY") != null && System.getenv("APKBOX_SIDE") == null) {
+            return;
+        }
         Looper.getMainLooper().getQueue().addIdleHandler(new Idle());
     }
 

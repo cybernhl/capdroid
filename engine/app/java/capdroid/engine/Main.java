@@ -12,6 +12,7 @@ import android.content.res.Configuration;
 import android.content.ComponentName;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.IInterface;
 import android.os.IServiceManager;
 import android.os.Looper;
 import android.os.Process;
@@ -346,6 +347,8 @@ public class Main {
         services.put("batteryproperties", BatteryService.service);
         services.put("webviewupdate", new WebViewUpdate().service);
         services.put("input_method", InputMethods.get().service);
+        // Only a binder under that name, which microG's DroidGuard looks up: pictures are put together in this process (SurfaceFlinger)
+        services.put("SurfaceFlinger", new Service(IInterface.class));
         Quiet.add(services);
         Keystore.add(services, keys);
         Map<String, IBinder> cache = new HashMap<>();

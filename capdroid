@@ -1458,19 +1458,22 @@ def permissions():
     return kept
 
 
-def set_microg_push(instance, on):
-    """Push messages need this phone to be registered with Google, so microG may do that only if the user wants it."""
+def set_microg_preferences(instance, push):
+    """Push messages need this phone to be registered with Google, so microG may do that only if the user wants it.
+    Device attestation needs both safetynet_enabled and droidguard_enabled, which microG leaves off."""
     data = RUNS / instance / "data"
+    wanted = {"checkin_enable_service": push, "gcm_enable_mcs_service": push,
+              "safetynet_enabled": True, "droidguard_enabled": True}
     for folder in {(data / where / "com.google.android.gms").resolve() for where in ("data", "user/0", "user_de/0")}:
         file = folder / "shared_prefs/com.google.android.gms_preferences.xml"
         try:
             settings = ElementTree.parse(file).getroot()
         except (OSError, ElementTree.ParseError):
             settings = ElementTree.Element("map")
-        for name in ("checkin_enable_service", "gcm_enable_mcs_service"):
+        for name, value in wanted.items():
             for old in settings.findall(f"*[@name='{name}']"):
                 settings.remove(old)
-            ElementTree.SubElement(settings, "boolean", name=name, value="true" if on else "false")
+            ElementTree.SubElement(settings, "boolean", name=name, value="true" if value else "false")
         file.parent.mkdir(parents=True, exist_ok=True)
         ElementTree.ElementTree(settings).write(file, encoding="utf-8", xml_declaration=True)
 
@@ -2531,19 +2534,18 @@ class Home:
         return {f"{i}/{p}": {"instance": i, "package": p, "apk": a} for i, p, a in zip(MICROG_INSTANCES, MICROG_PACKAGES, microg_apks())}
 
     def microg_settings_rows(self):
-        """Expose the real settings activity, without treating GMS as a user-installed app.
+        """Expose the real settings and store activities, without treating microG as user-installed apps.
 
-        This microG distribution deliberately has no LAUNCHER activity. The
-        launcher opens its exported settings activity via the cross-app bridge.
-        The provider remains managed by start_microg, never by open_now.
+        This microG distribution and its store companion deliberately have no
+        LAUNCHER activity. The launcher opens their exported activities via the
+        cross-app bridge. Both remain managed by start_microg, never by open_now.
         """
         if not self.uses_microg:
             return []
-        apk = microg_apks()[0]
-        if not apk.is_file():
-            return []
-        return [{"id": f"{MICROG_INSTANCES[0]}/{MICROG_PACKAGES[0]}", "apk": str(apk),
-                 "state": "", "managedActivity": "org.microg.gms.ui.MainSettingsActivity"}]
+        activities = ("org.microg.gms.ui.MainSettingsActivity", "org.microg.vending.ui.MainActivity")
+        return [{"id": f"{instance}/{package}", "apk": str(apk), "state": "", "managedActivity": activity}
+                for instance, package, apk, activity in zip(MICROG_INSTANCES, MICROG_PACKAGES, microg_apks(), activities)
+                if apk.is_file()]
 
     def reachable_apps(self):
         return {**self.installed, **self.microg_apps()}
@@ -2863,10 +2865,11 @@ class Home:
             self.outside.discard(instance)
         self.install_one(instance, apk, package)
         if package == "com.google.android.gms":
-            set_microg_push(instance, read_config().get("microgPush", False))
+            set_microg_preferences(instance, read_config().get("microgPush", False))
         log = self.folder / f"{instance}.log"
+        # Its screens may close, but its services stay until end_microg() stops them.
         process = self.microg[instance] = launch(["run", apk, "--instance", instance, "--no-activity", *self.flags()],
-                                                 log, self.settings_for(instance))
+                                                 log, dict(self.settings_for(instance), CAPDROID_STAY="1"))
         for _ in range(300):
             if self.stopping:
                 return
