@@ -20,7 +20,8 @@ android\.os\.incremental\.IncrementalManager
 android\.graphics\.GraphicsStatsService
 android\.hardware\.OverlayProperties
 android\.net\.NetworkUtils
-android\.hardware\.SystemSensorManager(\$BaseEventQueue)?""".split("\n")
+android\.hardware\.SystemSensorManager(\$BaseEventQueue)?
+android\.util\.StatsLog""".split("\n")
 
 
 def main():

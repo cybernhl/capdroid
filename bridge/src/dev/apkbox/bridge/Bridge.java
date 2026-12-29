@@ -19,6 +19,7 @@ public final class Bridge {
         desk.ended(link);
         if (Side.NAME != null) return;
         Side.ended(link);
+        Elsewhere.ended(link);
         Activities.ended(link);
     }
 
@@ -93,6 +94,10 @@ public final class Bridge {
         }
         if (System.getenv("APKBOX_SIDE") != null) {
             Side.start(folder);
+            return;
+        }
+        if (System.getenv("CAPDROID_PROCESS") != null) {
+            Elsewhere.start(folder);
             return;
         }
         if (!alone) {
@@ -204,7 +209,11 @@ public final class Bridge {
         Class<?> thread = Hidden.type("android.app.ActivityThread");
         Object bound = Hidden.get(thread, "mBoundApplication", Hidden.run(thread, "currentActivityThread"));
         java.util.List<android.content.pm.ProviderInfo> all = (java.util.List) Hidden.get(bound.getClass(), "providers", bound);
-        if (all != null) all.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
+        if (all != null) {
+            all = new java.util.ArrayList<>(all);
+            all.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
+            Hidden.set(bound.getClass(), "providers", bound, all);
+        }
         Debugger.await();
     }
 }

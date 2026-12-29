@@ -121,9 +121,15 @@ final class Desk extends Binder {
         throw new IllegalStateException("the app did not start");
     }
 
+    /** A companion or side of this app is the app itself, even when the link was opened under the process name. */
+    private static boolean sameApp(Link caller) {
+        String self = Hidden.self();
+        return self != null && (self.equals(caller.peer) || self.equals(Bridge.bus.appOf(caller.uid)));
+    }
+
     /** Only what the app offers to others, and only to those that have the permission it asks for. */
     private static void check(ComponentInfo info, String permission, Link caller) {
-        if (caller.peer.equals(Hidden.self())) return; // this is a side process, and that is its app
+        if (sameApp(caller)) return; // another process of this app
         if (!info.exported) throw new SecurityException(info.name + " is not exported by " + info.packageName);
         if (permission != null && !holds(caller, permission)) {
             throw new SecurityException(caller.peer + " needs " + permission + " to use " + info.name);
