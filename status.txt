@@ -1,0 +1,14 @@
+commit: 7a60605f6c0334a3df63fb8a2cb2ff816b5d84a2
+run: 53000345269
+status: success
+---
+test_missing_shimmed_unaligned_foreign (test_native_audit.AuditTest.test_missing_shimmed_unaligned_foreign) ... ok
+test_no_native_libraries (test_native_audit.AuditTest.test_no_native_libraries) ... ok
+test_split_apks_together (test_native_audit.AuditTest.test_split_apks_together) ... ok
+test_reads_soname_needed_machine_align (test_native_audit.ElfTest.test_reads_soname_needed_machine_align) ... ok
+test_rejects_non_elf (test_native_audit.ElfTest.test_rejects_non_elf) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.003s
+
+OK
