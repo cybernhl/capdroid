@@ -1,0 +1,46 @@
+# The native .so audit is pure Python, so it is tested on Linux; no Mac or apksim needed.
+# The result is also written to the ci-status/native-audit branch, so it can be read over
+# plain git without a web login. See docs/NATIVE_SO_PLAN.md.
+name: Native audit
+
+on:
+  push:
+    branches: [feat/native-so-audit]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Unit tests
+        id: tests
+        run: |
+          set -o pipefail
+          python3 -m unittest discover bridge/test/native-audit -v 2>&1 | tee /tmp/test.log
+          python3 -m py_compile capdroid bridge/installer.py bridge/native_audit.py
+          ./capdroid audit testapp/demo.apk
+      - name: Report to ci-status/native-audit
+        if: always()
+        env:
+          CONCLUSION: ${{ steps.tests.conclusion }}
+        run: |
+          {
+            echo "commit: $GITHUB_SHA"
+            echo "run: $GITHUB_RUN_ID"
+            echo "status: $CONCLUSION"
+            echo "---"
+            tail -50 /tmp/test.log 2>/dev/null || true
+          } > /tmp/status.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan ci-status-tmp
+          git rm -rf . >/dev/null 2>&1 || true
+          cp /tmp/status.txt status.txt
+          git add status.txt
+          git commit -m "ci: native-audit $CONCLUSION for $GITHUB_SHA"
+          git push --force origin HEAD:ci-status/native-audit

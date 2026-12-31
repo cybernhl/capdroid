@@ -8,6 +8,7 @@ Its files are copied first, so that what is installed is what the user agreed to
 Installer.view() describes, and answers with answer(). apksim does the installing itself.
 """
 import contextlib
+import importlib.util
 import os
 import re
 import shutil
@@ -166,6 +167,21 @@ def unpack(source, folder):
 OTHER_PROCESSOR = re.compile(r"config\.(armeabi|armeabi_v7a|x86|x86_64|mips|mips64)$")
 
 
+def native_report(apks):
+    """What the app's native libraries need (native_audit.py, next to this file), or None.
+
+    For the install sheet and the log; it never blocks an install. See docs/NATIVE_SO_PLAN.md.
+    """
+    try:
+        file = Path(__file__).with_name("native_audit.py")
+        spec = importlib.util.spec_from_file_location("native_audit", file)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.audit(apks)
+    except Exception:
+        return None
+
+
 def sort_out(sources, folder):
     """Copies files and finds out which apps they are. Returns [{"package", "code", "files": folder, "apk"} or {"file", "problem"}]."""
     apps, parts = [], {}
@@ -198,6 +214,7 @@ def sort_out(sources, folder):
             if about["code"] == code:
                 os.replace(apk, app["files"] / (f"split_{slug(split)}.apk" if split else "base.apk"))
         app.update(code=code, apk=app["files"] / "base.apk")
+        app["native"] = native_report(sorted(app["files"].glob("*.apk")))
     return apps
 
 
@@ -527,7 +544,8 @@ class Installer:
             return {"id": job.id, "kind": job.kind, "state": "working" if job.state == "ready" else job.state, "now": job.now, "file": job.file,
                     "asker": job.asker or "",
                     "apps": [{"id": app.get("id", ""), "package": app.get("package", ""), "file": app.get("file", ""), "apk": str(app.get("apk", "")),
-                              "old": app.get("old", ""), "oldCode": app.get("oldCode", 0), "problem": str(app.get("problem", ""))} for app in job.apps]}
+                              "old": app.get("old", ""), "oldCode": app.get("oldCode", 0), "problem": str(app.get("problem", "")),
+                              "nativeMissing": (app.get("native") or {}).get("missing", [])} for app in job.apps]}
 
 
 class Closed:

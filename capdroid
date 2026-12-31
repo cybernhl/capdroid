@@ -3455,6 +3455,11 @@ def own_installer(folder):
 
 def cmd_add(o):
     files = [str(existing_apk(a)) for a in o.apks]
+    try:
+        module = load_module("native_audit")
+        print(module.describe(module.audit(files)))
+    except Error:
+        pass    # no bridge built yet; installing says so itself
     permissions()
     reply = ask_phone(add=files)
     if reply:
@@ -3554,6 +3559,15 @@ def about_version(said):
     if mine > tested:
         return f"{found[0]}, NEWER than {TESTED_CLI}, the last one CapDroid was tested with. If something does not work, this may be why."
     return f"{found[0]}, older than {TESTED_CLI}, which CapDroid was tested with. To update it: android update"
+
+
+def cmd_audit(o):
+    """What an APK's native libraries need, before it is installed. See docs/NATIVE_SO_PLAN.md."""
+    files = [str(existing_apk(a)) for a in o.apks]
+    module = load_module("native_audit")
+    report = module.audit(files)
+    print(json.dumps(report, indent=1) if o.json else module.describe(report))
+    return 1 if report["missing"] else 0
 
 
 def cmd_doctor(o):
@@ -3664,6 +3678,9 @@ def parser():
     c.add_argument("-j", "--jobs", type=int, default=2, help="apps to run at once (default: 2)")
     c.add_argument("--settle", type=float, default=2, help="seconds to watch after the first frame")
     c.add_argument("--wait", type=float, default=60, help="seconds to wait for the first frame")
+    c = add("audit", cmd_audit, "what an APK's native libraries need, and which are missing", instance=False)
+    c.add_argument("apks", nargs="+")
+    c.add_argument("--json", action="store_true")
     add("doctor", cmd_doctor, "check the Android CLI and apksim (downloads apksim on first use)", instance=False)
     add("raw", cmd_raw, "pass everything after -- straight to apksim", instance=False)
     return p
