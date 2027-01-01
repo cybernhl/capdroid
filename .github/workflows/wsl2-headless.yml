@@ -1,0 +1,50 @@
+# The WSL2 headless port is Python + PowerShell; its logic is tested on Linux.
+# The result is also written to the ci-status/wsl2-headless branch, so it can be
+# read over plain git without a web login. See docs/WSL2.md.
+name: WSL2 headless
+
+on:
+  push:
+    branches: [feat/wsl2-headless]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Unit tests
+        id: tests
+        run: |
+          set -o pipefail
+          {
+            python3 -m unittest discover test/platform -v
+            python3 -m unittest discover bridge/test/native-audit -v
+            python3 -m py_compile capdroid bridge/installer.py bridge/native_audit.py
+            ./capdroid audit testapp/demo.apk
+            ./capdroid doctor || true
+          } 2>&1 | tee /tmp/test.log
+      - name: Report to ci-status/wsl2-headless
+        if: always()
+        env:
+          CONCLUSION: ${{ steps.tests.conclusion }}
+        run: |
+          {
+            echo "commit: $GITHUB_SHA"
+            echo "run: $GITHUB_RUN_ID"
+            echo "status: $CONCLUSION"
+            echo "---"
+            tail -50 /tmp/test.log 2>/dev/null || true
+          } > /tmp/status.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan ci-status-tmp
+          git rm -rf . >/dev/null 2>&1 || true
+          cp /tmp/status.txt status.txt
+          git add status.txt
+          git commit -m "ci: wsl2-headless $CONCLUSION for $GITHUB_SHA"
+          git push --force origin HEAD:ci-status/wsl2-headless

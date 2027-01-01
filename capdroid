@@ -4,18 +4,27 @@
 Contains no Google code. It drives the apksim runtime that the Android CLI
 downloads, through the CLI's own command (ANDROID_CLI_APKSIM=1 android apksim).
 Needs: Python 3.9+, the Android CLI, and macOS arm64 or Linux x86_64.
+On Windows, run it inside WSL2 (Linux x86_64): apksim has no native Windows
+build, even though the Android CLI itself does. See docs/WSL2.md.
 """
 import argparse
 import contextlib
 import ctypes
-import fcntl
+try:
+    import fcntl
+except ImportError:  # native Windows: main() explains the WSL2 route instead
+    fcntl = None
 import functools
 import hashlib
 import importlib.util
 import json
 import mimetypes
 import os
-import pwd
+import platform
+try:
+    import pwd
+except ImportError:
+    pwd = None
 import re
 import select
 import shlex
@@ -56,6 +65,60 @@ OUTCOMES = {0: "ok", 1: "crashed", 2: "could not start", 3: "not responding", 12
 
 class Error(Exception):
     pass
+
+# --- platform ----------------------------------------------------------------
+# apksim (the runtime) ships only for macOS arm64 and Linux x86_64. The Android
+# CLI itself also has a Windows build, but its apksim command rejects Windows,
+# so on a Windows machine capdroid runs inside WSL2. See docs/WSL2.md.
+
+def is_wsl(osrelease=None):
+    """True inside WSL2 (or WSL1): the kernel release names Microsoft."""
+    if osrelease is None:
+        try:
+            osrelease = Path("/proc/sys/kernel/osrelease").read_text()
+        except OSError:
+            return False
+    return "microsoft" in osrelease.lower() or "wsl" in osrelease.lower()
+
+
+def platform_report(system=None, machine=None, osrelease=None, home=None):
+    """Where capdroid is running, and whether apksim can run there.
+
+    Pure and injectable so it can be unit-tested off the target platform.
+    Returns a dict: system, machine, wsl, supported, bridge, problems (list).
+    """
+    system = sys.platform if system is None else system
+    machine = platform.machine() if machine is None else machine
+    home = Path.home() if home is None else Path(home)
+    wsl = system.startswith("linux") and is_wsl(osrelease)
+    problems = []
+    if system == "darwin":
+        supported = machine == "arm64"
+        if not supported:
+            problems.append("apksim needs an Apple Silicon Mac; Intel Macs are rejected")
+    elif system.startswith("linux"):
+        supported = machine in ("x86_64", "AMD64")
+        if not supported:
+            problems.append(f"apksim needs Linux x86_64; this is {machine}")
+        if wsl and str(home).startswith("/mnt/"):
+            problems.append("home is on a Windows drive (/mnt/...): keep capdroid, the Android CLI "
+                            "and ~/.apkbox on the Linux filesystem, or sockets and file access break")
+    elif system.startswith("win"):
+        supported = False
+        problems.append("apksim has no native Windows build (the Android CLI does, but its apksim "
+                        "command rejects Windows); run capdroid inside WSL2 instead, see docs/WSL2.md")
+    else:
+        supported = False
+        problems.append(f"apksim supports macOS arm64 and Linux x86_64 only; this is {system} {machine}")
+    return {"system": system, "machine": machine, "wsl": wsl, "supported": supported,
+            "bridge": system == "darwin", "problems": problems}
+
+
+def require_supported_platform():
+    report = platform_report()
+    if not report["supported"]:
+        raise Error("; ".join(report["problems"]))
+    return report
 
 
 # --- talking to apksim -------------------------------------------------------
@@ -3355,7 +3418,8 @@ def hold(folder):
     folder.mkdir(parents=True, exist_ok=True)
     file = open(folder / "open.lock", "a")
     try:
-        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if fcntl is not None:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         file.truncate(0)
         return file
     except BlockingIOError:
@@ -3571,11 +3635,31 @@ def cmd_audit(o):
 
 
 def cmd_doctor(o):
-    cli = command([])[0]
+    report = platform_report()
+    where = {"darwin": "macOS", "win32": "Windows"}.get(report["system"], report["system"])
+    if report["wsl"]:
+        where += " (WSL2)"
+    print("platform:   ", where, report["machine"],
+          "- apksim supported" if report["supported"] else "- apksim NOT supported here")
+    print("bridge:     ", "yes (phone shell)" if report["bridge"]
+          else "no (headless only: run/start/ps/stop/shot/tree/tap/type/key/log/smoke/audit)")
+    for problem in report["problems"]:
+        print("problem:    ", problem)
+    try:
+        cli = command([])[0]
+    except Error as e:
+        print("android CLI: not found")
+        print("problem:    ", e)
+        if report["wsl"] or report["system"].startswith("linux"):
+            print("install:     curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash")
+        return 1
     print("android CLI:", cli)
     said = subprocess.run([cli, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace").stdout
     print("version:    ", about_version(said))
+    if not report["supported"]:
+        return 1
     print("runtime:    ", call("version", timeout=600).stdout.strip())
+    return 0
 
 
 def cmd_raw(o):
@@ -3704,6 +3788,8 @@ def main(argv=None):
         os.execve(sys.executable, [sys.executable, "-B", __file__, *(sys.argv[1:] if given is None else given)], env)
     o.extra = extra
     try:
+        if o.cmd not in ("doctor", "audit"):
+            require_supported_platform()
         return o.fn(o) or 0
     except Error as e:
         print(f"capdroid: {e}", file=sys.stderr)
