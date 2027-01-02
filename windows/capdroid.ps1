@@ -39,9 +39,17 @@ if ($LASTEXITCODE -ne 0 -or -not $distros) {
     exit 1
 }
 if ($distros -notcontains $Distro) {
-    Write-Host "capdroid: installing the $Distro distro (one time)..."
-    & wsl.exe --install -d $Distro --no-launch
-    if ($LASTEXITCODE -ne 0) { throw "wsl --install -d $Distro failed" }
+    # Reuse an existing Ubuntu-family distro (Ubuntu-20.04, Ubuntu-22.04, ...)
+    # instead of installing a second one next to it.
+    $existing = $distros | Where-Object { $_ -like 'Ubuntu*' } | Select-Object -First 1
+    if ($existing -and -not $env:CAPDROID_DISTRO) {
+        Write-Host "capdroid: using existing WSL2 distro $existing"
+        $Distro = $existing
+    } else {
+        Write-Host "capdroid: installing the $Distro distro (one time, downloads a few hundred MB, no progress bar)..."
+        & wsl.exe --install -d $Distro --no-launch
+        if ($LASTEXITCODE -ne 0) { throw "wsl --install -d $Distro failed" }
+    }
 }
 & wsl.exe --set-version $Distro 2 2>$null | Out-Null   # make sure it is WSL2, not WSL1
 
