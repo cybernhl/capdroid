@@ -1,0 +1,32 @@
+commit: 2f3719110cf668fb158aed5e3de53e252624c563
+run: 53317496037
+status: success
+---
+test_arm_linux_rejected (test_platform.PlatformReport.test_arm_linux_rejected) ... ok
+test_intel_mac_rejected (test_platform.PlatformReport.test_intel_mac_rejected) ... ok
+test_linux_x86_64 (test_platform.PlatformReport.test_linux_x86_64) ... ok
+test_mac_apple_silicon (test_platform.PlatformReport.test_mac_apple_silicon) ... ok
+test_native_windows_points_to_wsl2 (test_platform.PlatformReport.test_native_windows_points_to_wsl2) ... ok
+test_wsl2_detected (test_platform.PlatformReport.test_wsl2_detected) ... ok
+test_wsl_home_on_windows_drive_warns (test_platform.PlatformReport.test_wsl_home_on_windows_drive_warns) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.000s
+
+OK
+test_missing_shimmed_unaligned_foreign (test_native_audit.AuditTest.test_missing_shimmed_unaligned_foreign) ... ok
+test_no_native_libraries (test_native_audit.AuditTest.test_no_native_libraries) ... ok
+test_split_apks_together (test_native_audit.AuditTest.test_split_apks_together) ... ok
+test_reads_soname_needed_machine_align (test_native_audit.ElfTest.test_reads_soname_needed_machine_align) ... ok
+test_rejects_non_elf (test_native_audit.ElfTest.test_rejects_non_elf) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.004s
+
+OK
+native: no native libraries
+platform:    linux x86_64 - apksim supported
+bridge:      no (headless only: run/start/ps/stop/shot/tree/tap/type/key/log/smoke/audit)
+android CLI: not found
+problem:     Google's Android CLI (the android command) is not installed. CapDroid needs it. Get it from https://developer.android.com/tools/agents/android-cli/download
+install:     curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
