@@ -76,6 +76,9 @@ if ((Invoke-Wsl $setup -Root) -ne 0) { throw 'capdroid: WSL2 tool setup failed' 
 
 $setupUser = @"
 set -e
+trap 'echo "capdroid: setup failed at line `$LINENO: `$BASH_COMMAND"' ERR
+echo "capdroid: WSL user=`$(whoami) HOME=`$HOME"
+echo "capdroid: step 1/3 Android CLI"
 if ! command -v android >/dev/null && [ ! -x "`$HOME/.local/bin/android" ]; then
   echo 'capdroid: installing Google Android CLI inside WSL2 (one time)'
   curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh -o /tmp/android-cli-install.sh
@@ -83,12 +86,16 @@ if ! command -v android >/dev/null && [ ! -x "`$HOME/.local/bin/android" ]; then
 fi
 ls -la "`$HOME/.local/bin" 2>/dev/null || echo 'capdroid: no ~/.local/bin after install'
 export PATH="`$HOME/.local/bin:`$PATH"
+command -v android && android --version || echo 'capdroid: android command still not found'
+echo "capdroid: step 2/3 capdroid checkout"
 if [ -d "`$HOME/capdroid/.git" ]; then
   git -C "`$HOME/capdroid" fetch -q origin '$Branch' && git -C "`$HOME/capdroid" checkout -q '$Branch' && git -C "`$HOME/capdroid" pull -q --ff-only || true
 else
   echo 'capdroid: cloning capdroid inside WSL2 (one time)'
-  git clone -q -b '$Branch' '$Repo' "`$HOME/capdroid"
+  git clone -b '$Branch' '$Repo' "`$HOME/capdroid"
 fi
+echo "capdroid: step 3/3 done"
+ls "`$HOME/capdroid/capdroid"
 "@
 if ((Invoke-Wsl $setupUser) -ne 0) { throw 'capdroid: Android CLI / checkout setup failed' }
 
