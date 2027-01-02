@@ -23,9 +23,12 @@ $Branch = if ($env:CAPDROID_BRANCH) { $env:CAPDROID_BRANCH } else { 'feat/wsl2-h
 if (-not $CapArgs -or $CapArgs.Count -eq 0) { $CapArgs = @('doctor') }
 
 function Invoke-Wsl([string]$Script, [switch]$Root) {
+    # Send the script base64-encoded: passing it as a plain argument lets
+    # Windows command-line parsing eat the quotes and break the bash syntax.
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Script))
     $wslArgs = @('-d', $Distro)
     if ($Root) { $wslArgs += @('-u', 'root') }
-    $wslArgs += @('--', 'bash', '-lc', $Script)
+    $wslArgs += @('--', 'bash', '-lc', "echo $b64 | base64 -d | bash")
     & wsl.exe @wslArgs
     return $LASTEXITCODE
 }
