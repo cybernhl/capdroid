@@ -66,6 +66,7 @@ need=""
 command -v python3 >/dev/null || need="`$need python3"
 command -v git >/dev/null || need="`$need git"
 command -v curl >/dev/null || need="`$need curl ca-certificates"
+command -v unzip >/dev/null || need="`$need unzip"
 if [ -n "`$need" ]; then
   echo "capdroid: installing inside WSL2:`$need (one time)"
   apt-get update -qq && apt-get install -y -qq `$need
@@ -77,8 +78,10 @@ $setupUser = @"
 set -e
 if ! command -v android >/dev/null && [ ! -x "`$HOME/.local/bin/android" ]; then
   echo 'capdroid: installing Google Android CLI inside WSL2 (one time)'
-  curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
+  curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh -o /tmp/android-cli-install.sh
+  bash /tmp/android-cli-install.sh || { echo 'capdroid: Android CLI installer failed, retrying verbosely:'; bash -x /tmp/android-cli-install.sh; }
 fi
+ls -la "`$HOME/.local/bin" 2>/dev/null || echo 'capdroid: no ~/.local/bin after install'
 export PATH="`$HOME/.local/bin:`$PATH"
 if [ -d "`$HOME/capdroid/.git" ]; then
   git -C "`$HOME/capdroid" fetch -q origin '$Branch' && git -C "`$HOME/capdroid" checkout -q '$Branch' && git -C "`$HOME/capdroid" pull -q --ff-only || true
